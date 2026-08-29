@@ -18,7 +18,7 @@ describe('aggregateEdgeRequest', () => {
         vi.restoreAllMocks();
         process.env = { ...originalEnv };
         delete process.env["BRAVE_API_KEY"];
-        delete process.env["GROQ_API_KEY"];
+        delete process.env["XAI_API_KEY"];
         delete process.env["MARGINALIA_API_KEY"];
     });
 
@@ -64,7 +64,7 @@ describe('aggregateEdgeRequest', () => {
         await expect(readJson(res)).resolves.toEqual({ error: 'Method not allowed' });
     });
 
-    it('routes /api/ai: missing Groq key → 500', async () => {
+    it('routes /api/ai: missing xAI key → 500', async () => {
         const res = await aggregateEdgeRequest(
             jsonRequest('https://example.com/api/ai', {
                 method: 'POST',
@@ -74,12 +74,12 @@ describe('aggregateEdgeRequest', () => {
         );
         expect(res.status).toBe(500);
         await expect(readJson(res)).resolves.toEqual({
-            error: 'Groq API key not configured',
+            error: 'xAI API key not configured',
         });
     });
 
     it('routes /api/ai: invalid JSON body → 400', async () => {
-        process.env["GROQ_API_KEY"] = 'test-key';
+        process.env["XAI_API_KEY"] = 'test-key';
         const res = await aggregateEdgeRequest(
             jsonRequest('https://example.com/api/ai', {
                 method: 'POST',
@@ -92,7 +92,7 @@ describe('aggregateEdgeRequest', () => {
     });
 
     it('routes /api/ai: empty query → 400', async () => {
-        process.env["GROQ_API_KEY"] = 'test-key';
+        process.env["XAI_API_KEY"] = 'test-key';
         const res = await aggregateEdgeRequest(
             jsonRequest('https://example.com/api/ai', {
                 method: 'POST',
@@ -104,11 +104,15 @@ describe('aggregateEdgeRequest', () => {
         await expect(readJson(res)).resolves.toEqual({ error: 'Query is required' });
     });
 
-    it('routes /api/ai: streams when Groq fetch succeeds', async () => {
-        process.env["GROQ_API_KEY"] = 'test-key';
+    it('routes /api/ai: streams when xAI fetch succeeds', async () => {
+        process.env["XAI_API_KEY"] = 'test-key';
         const sse = [
-            'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n',
-            'data: [DONE]\n\n',
+            'event: response.output_item.done\n',
+            'data: {"type":"response.output_item.done","item":{"type":"web_search_call","status":"completed","action":{"type":"search","query":"hello","sources":[{"type":"url","url":"https://example.com/a"}]}}}\n\n',
+            'event: response.output_text.delta\n',
+            'data: {"type":"response.output_text.delta","delta":"Hi"}\n\n',
+            'event: response.completed\n',
+            'data: {"type":"response.completed"}\n\n',
         ].join('');
         const fetchMock = vi.fn().mockResolvedValue(
             new Response(sse, {
@@ -129,12 +133,14 @@ describe('aggregateEdgeRequest', () => {
         expect(res.status).toBe(200);
         expect(res.headers.get('Content-Type')).toBe('text/event-stream');
         expect(fetchMock).toHaveBeenCalledWith(
-            'https://api.groq.com/openai/v1/chat/completions',
+            'https://api.x.ai/v1/responses',
             expect.objectContaining({ method: 'POST' })
         );
 
         const text = await res.text();
         expect(text).toContain('"content":"Hi"');
+        expect(text).toContain('https://example.com/a');
+        expect(text).toContain('"source":"grok"');
         expect(text).toContain('data: [DONE]');
     });
 

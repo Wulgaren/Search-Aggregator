@@ -10,7 +10,7 @@ A modern, privacy-focused search engine that aggregates results from multiple so
 - **Image Search**: Integrated image search with slider and preview functionality
 - **Knowledge Panel**: Wikipedia infobox with entity information and external links
 - **DDG Bang Support**: DuckDuckGo-style bang syntax (e.g., `!g`, `!yt`) redirects to unduck.link
-- **AI Answer**: Groq-powered streaming answers (optional API key)
+- **AI Answer**: Grok-powered streaming answers via xAI (`XAI_API_KEY`)
 - **Infinite Scroll**: Automatic pagination for seamless browsing
 - **Dark Theme**: Modern, minimal dark interface
 - **Fast Performance**: Search and AI requests run in the browser bundle with optional Cache Storage for repeat queries
@@ -63,7 +63,7 @@ This writes `early-fetch-entry.js`, `script.js`, and `style.css` under `public/`
 
 Google Custom Search credentials (`cx`, service account JSON) and an optional **Tavily API key** are stored in **localStorage** via **API configuration** in the app—not as Vercel secrets. Tavily runs in the browser (direct to Tavily, like Google CSE) and merges into the commercial results column.
 
-Optional keys you can also store in the browser: `braveApiKey`, `groqApiKey` (see `src/api-keys.ts`). Production setups usually rely on **server-side** env vars for Brave, Marginalia, and Groq so keys stay off the client.
+Optional keys you can also store in the browser: see `src/api-keys.ts` for Google/Tavily. Production setups usually rely on **server-side** env vars for Brave, Marginalia, and xAI (Grok) so keys stay off the client.
 
 **Security note:** Treat browser-stored credentials as a personal or trusted-user setup, not a hidden server-side secret store.
 
@@ -95,7 +95,7 @@ Set these in **Project → Settings → Environment Variables** so `/api/search`
 | -------- | ------- |
 | `BRAVE_API_KEY` | Brave web + image search |
 | `MARGINALIA_API_KEY` | [Marginalia Search API v2](https://about.marginalia-search.com/article/api/) (`API-Key` header). If unset, the handler falls back to the sample key `public` (shared rate limit). |
-| `GROQ_API_KEY` | Optional streaming AI answers |
+| `XAI_API_KEY` | Streaming Grok AI answers + commercial Grok result links |
 
 `vercel.json` configures:
 
@@ -117,7 +117,7 @@ Set these in **Project → Settings → Environment Variables** so `/api/search`
 
 ### Result Sources
 
-- **Commercial**: Results from Google, Brave Search, and optional Tavily (localStorage API key)
+- **Commercial**: Results from Google, Brave Search, optional Tavily (localStorage API key), and Grok web-search links
 - **Non-commercial**: Results from Marginalia Search (indie web, personal sites, blogs)
 
 ## Development

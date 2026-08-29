@@ -21,10 +21,6 @@ function byIdOf<T extends HTMLElement>(id: string, ctor: abstract new (...args: 
     return el;
 }
 
-function shouldAutoOpenAIForQuery(query: string): boolean {
-    return query.trim().endsWith('?');
-}
-
 function maybeClearEarlyFetch(): void {
     const early = window.__earlyFetch;
     if (!early) return;
@@ -135,7 +131,11 @@ const ai = createAIComponent(
         aiPanelFooter: byId('ai-panel-footer'),
         aiSources: byId('ai-sources'),
     },
-    { apiFetch, escapeHtml }
+    {
+        apiFetch,
+        escapeHtml,
+        onGrokResults: (results) => searchResults.ingestGrokResults(results),
+    }
 );
 
 const utility = createUtilityAnswer(
@@ -171,6 +171,7 @@ function runWebSearch(query: string): void {
     if (hasTavilySearchConfigured()) searchResults.fetchTavily(query);
     void infobox.fetchInfobox(query);
     void images.fetchImages(query, 1);
+    void ai.fetchAIAnswer(query, { toggleWhenLoading: false });
 }
 
 function performSearch(query: string) {
@@ -188,17 +189,11 @@ function performSearch(query: string) {
         gatedSearchQuery = query;
         setLoadSearchVisible(true);
         void utility.fetchFromIntent(utilityIntent, query);
-        if (shouldAutoOpenAIForQuery(query)) {
-            void ai.fetchAIAnswer(query, { toggleWhenLoading: false });
-        }
+        void ai.fetchAIAnswer(query, { toggleWhenLoading: false });
         return;
     }
 
-    setSearchChromeVisible(true);
     runWebSearch(query);
-    if (shouldAutoOpenAIForQuery(query)) {
-        void ai.fetchAIAnswer(query, { toggleWhenLoading: false });
-    }
 }
 
 function loadGatedSearch(): void {

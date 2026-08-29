@@ -1,4 +1,4 @@
-import type { AIDeps, AIElements, AISource, AIState, AIStreamChunk } from './types';
+import type { AIDeps, AIElements, AISource, AIState, AIStreamChunk, SearchResult } from './types';
 import { asRecord, isRecord, readArray, readString } from './unknown';
 
 export function createAIComponent(elements: AIElements, deps: AIDeps) {
@@ -80,6 +80,9 @@ export function createAIComponent(elements: AIElements, deps: AIDeps) {
                     } catch (e: unknown) {
                         if (!(e instanceof Error) || e.message !== 'Unexpected end of JSON input') console.error('Parse error:', e);
                         continue;
+                    }
+                    if (json.results && json.results.length > 0) {
+                        deps.onGrokResults?.(json.results);
                     }
                     if (json.content) {
                         if (!hasReceivedContent) {
@@ -195,6 +198,22 @@ function parseAIStreamChunk(value: unknown): AIStreamChunk | null {
         chunk.sources = sourcesRaw.flatMap((s) => {
             const source = parseAISource(s);
             return source ? [source] : [];
+        });
+    }
+    const resultsRaw = readArray(value, 'results');
+    if (resultsRaw) {
+        chunk.results = resultsRaw.flatMap((r) => {
+            const record = asRecord(r);
+            if (!record) return [];
+            const title = readString(record, 'title');
+            const url = readString(record, 'url');
+            if (!title || !url) return [];
+            const result: SearchResult = { title, url, source: 'grok' };
+            const displayUrl = readString(record, 'displayUrl');
+            if (displayUrl !== undefined) result.displayUrl = displayUrl;
+            const snippet = readString(record, 'snippet');
+            if (snippet !== undefined) result.snippet = snippet;
+            return [result];
         });
     }
     return chunk;
