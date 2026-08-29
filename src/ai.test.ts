@@ -263,4 +263,33 @@ describe('createAIComponent', () => {
         expect(elements.aiPanel.style.display).toBe('none');
         expect(apiFetch).toHaveBeenCalledTimes(1);
     });
+
+    it('forwards results chunks to onGrokResults', async () => {
+        const onGrokResults = vi.fn();
+        deps = { apiFetch, escapeHtml, onGrokResults };
+        apiFetch.mockResolvedValue(
+            streamResponse([
+                {
+                    results: [
+                        {
+                            title: 'Example',
+                            url: 'https://example.com/a',
+                            displayUrl: 'example.com',
+                            snippet: '',
+                            source: 'grok',
+                        },
+                    ],
+                },
+                { content: 'Answer' },
+            ])
+        );
+
+        const { fetchAIAnswer } = createAIComponent(elements, deps);
+        await fetchAIAnswer('q');
+
+        expect(onGrokResults).toHaveBeenCalledWith([
+            expect.objectContaining({ url: 'https://example.com/a', source: 'grok' }),
+        ]);
+        expect(elements.aiAnswer.innerHTML).toContain('Answer');
+    });
 });

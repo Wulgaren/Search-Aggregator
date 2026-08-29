@@ -60,16 +60,6 @@ type InfoboxResult = {
     cast?: CastMember[];
 };
 
-type GroqSearchHit = {
-    title?: string;
-    url?: string;
-    content?: string;
-};
-
-type GroqSearchResults = {
-    results: GroqSearchHit[];
-};
-
 function settledErrorMessage(
     result: PromiseSettledResult<unknown>,
     fallback: string
@@ -99,26 +89,6 @@ function parsePagesMap(query: Record<string, unknown> | undefined): Record<strin
 function readDataValue(snak: Record<string, unknown> | undefined): unknown {
     const datavalue = snak ? readRecord(snak, "datavalue") : undefined;
     return datavalue ? datavalue["value"] : undefined;
-}
-
-function parseGroqSearchResults(value: unknown): GroqSearchResults | null {
-    const record = asRecord(value);
-    if (!record) return null;
-    const resultsRaw = readArray(record, "results");
-    if (!resultsRaw) return null;
-    const results: GroqSearchHit[] = resultsRaw.flatMap((raw) => {
-        const item = asRecord(raw);
-        if (!item) return [];
-        const hit: GroqSearchHit = {};
-        const title = readString(item, "title");
-        const url = readString(item, "url");
-        const content = readString(item, "content");
-        if (title !== undefined) hit.title = title;
-        if (url !== undefined) hit.url = url;
-        if (content !== undefined) hit.content = content;
-        return [hit];
-    });
-    return { results };
 }
 
 export async function aggregateEdgeRequest(request: Request): Promise<Response> {
@@ -1002,9 +972,83 @@ async function tryFetchPageInfobox(pageTitle: string): Promise<InfoboxResult | n
     }
 }
 
-// AI Answer Handler with Groq streaming
+type GrokClientResult = {
+    title: string;
+    url: string;
+    displayUrl: string;
+    snippet: string;
+    source: "grok";
+};
+
+type GrokClientSource = { url: string; title: string };
+
+function hostnameFromUrl(url: string): string {
+    try {
+        return new URL(url).hostname.replace(/^www\./, "");
+    } catch {
+        return url;
+    }
+}
+
+function titleFromUrl(url: string): string {
+    try {
+        const parsed = new URL(url);
+        const parts = parsed.pathname.replace(/\/+$/, "").split("/").filter(Boolean);
+        const last = parts[parts.length - 1];
+        if (last && last.length > 2 && !/^[0-9]+$/.test(last)) {
+            try {
+                return decodeURIComponent(last).replace(/[-_]+/g, " ");
+            } catch {
+                return last.replace(/[-_]+/g, " ");
+            }
+        }
+        return parsed.hostname.replace(/^www\./, "");
+    } catch {
+        return url;
+    }
+}
+
+function resultFromUrl(url: string): GrokClientResult | null {
+    const trimmed = url.trim();
+    if (!trimmed || !/^https?:\/\//i.test(trimmed)) return null;
+    const host = hostnameFromUrl(trimmed);
+    return {
+        title: titleFromUrl(trimmed),
+        url: trimmed,
+        displayUrl: host,
+        snippet: "",
+        source: "grok",
+    };
+}
+
+function collectUrlsFromWebSearchItem(item: Record<string, unknown>): string[] {
+    const action = readRecord(item, "action");
+    if (!action) return [];
+    const actionType = readString(action, "type");
+    if (actionType === "open_page") {
+        const pageUrl = readString(action, "url");
+        return pageUrl ? [pageUrl] : [];
+    }
+    const sources = readArray(action, "sources");
+    if (!sources) return [];
+    return sources.flatMap((raw) => {
+        const source = asRecord(raw);
+        if (!source) return [];
+        const url = readString(source, "url");
+        return url ? [url] : [];
+    });
+}
+
+async function writeAiSse(
+    write: (chunk: Uint8Array) => Promise<void>,
+    encoder: TextEncoder,
+    payload: Record<string, unknown>
+): Promise<void> {
+    await write(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+}
+
+// AI Answer Handler with Grok (xAI) streaming + web_search
 async function handleAI(request: Request): Promise<Response> {
-    // Only allow POST requests
     if (request.method !== "POST") {
         return new Response(JSON.stringify({ error: "Method not allowed" }), {
             status: 405,
@@ -1012,10 +1056,10 @@ async function handleAI(request: Request): Promise<Response> {
         });
     }
 
-    const groqApiKey = process.env["GROQ_API_KEY"];
-    if (!groqApiKey) {
-        console.error("[edge-search] Groq API key not configured");
-        return new Response(JSON.stringify({ error: "Groq API key not configured" }), {
+    const xaiApiKey = process.env["XAI_API_KEY"];
+    if (!xaiApiKey) {
+        console.error("[edge-search] xAI API key not configured");
+        return new Response(JSON.stringify({ error: "xAI API key not configured" }), {
             status: 500,
             headers: { "Content-Type": "application/json" },
         });
@@ -1044,34 +1088,30 @@ async function handleAI(request: Request): Promise<Response> {
         });
     }
 
-    const systemPrompt = `You are a helpful AI assistant integrated into a search engine. Provide concise, direct answers in a Google AI Overview style.
+    const instructions = `You are a helpful AI assistant integrated into a search engine. Always use web search to gather sources for the query, then write a concise Google AI Overview style answer.
 
 Guidelines:
-- DECIDE whether web search is needed: Only use web search for queries requiring current/real-time information, recent events, or information beyond your training data. For general knowledge questions you can answer confidently, use your training data instead.
 - Write like Google AI Overview: concise, direct, conversational. Avoid essay-style structure (no "First, Second, Third" or numbered points).
 - Use simple paragraphs with **bold** for key terms only. NO tables, NO headers, NO lists, NO structured formatting.
 - Be brief and scannable - get to the point quickly
 - Write naturally, not formally - like explaining to a friend
 - Keep paragraphs short (2-3 sentences max)
-- Cite sources naturally when using web search results`;
-
-    const userMessage = query;
+- Cite sources with short markdown links when helpful`;
 
     try {
-        const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        const response = await fetch("https://api.x.ai/v1/responses", {
             method: "POST",
             headers: {
-                "Authorization": `Bearer ${groqApiKey}`,
+                Authorization: `Bearer ${xaiApiKey}`,
                 "Content-Type": "application/json",
             },
             body: JSON.stringify({
-                model: "groq/compound-mini",
-                messages: [
-                    { role: "system", content: systemPrompt },
-                    { role: "user", content: userMessage },
-                ],
+                model: "grok-4.6",
                 stream: true,
-                max_tokens: 1024,
+                instructions,
+                input: [{ role: "user", content: query.trim() }],
+                tools: [{ type: "web_search" }],
+                reasoning: { effort: "low" },
                 temperature: 0.5,
             }),
         });
@@ -1079,29 +1119,33 @@ Guidelines:
         if (!response.ok) {
             const errorData: unknown = await response.json().catch(() => ({}));
             const errObj = isRecord(errorData) ? readRecord(errorData, "error") : undefined;
-            const message = errObj ? readString(errObj, "message") : undefined;
-            console.error("[edge-search] Groq request failed", {
+            const message =
+                (errObj ? readString(errObj, "message") : undefined) ||
+                (isRecord(errorData) ? readString(errorData, "error") : undefined);
+            console.error("[edge-search] xAI request failed", {
                 status: response.status,
                 message,
             });
-            throw new Error(message || `Groq API error: ${response.status}`);
+            throw new Error(message || `xAI API error: ${response.status}`);
         }
 
-        // Stream the response back to the client
-        const { readable, writable } = new TransformStream();
+        const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
         const writer = writable.getWriter();
+        const writeChunk = (chunk: Uint8Array) => writer.write(chunk);
         const encoder = new TextEncoder();
         const bodyStream = response.body;
         if (!bodyStream) {
-            throw new Error("Groq API returned empty body");
+            throw new Error("xAI API returned empty body");
         }
 
-        // Process the stream in the background
         void (async () => {
             const reader = bodyStream.getReader();
             const decoder = new TextDecoder();
             let buffer = "";
-            let searchResults: GroqSearchResults | null = null;
+            let eventName = "";
+            const seenUrls = new Set<string>();
+            const citationSources: GrokClientSource[] = [];
+            const citationSeen = new Set<string>();
 
             try {
                 while (true) {
@@ -1113,59 +1157,96 @@ Guidelines:
                     buffer = lines.pop() || "";
 
                     for (const line of lines) {
-                        const trimmed = line.trim();
-                        if (!trimmed || trimmed === "data: [DONE]") continue;
-                        if (!trimmed.startsWith("data: ")) continue;
+                        const trimmed = line.trimEnd();
+                        if (!trimmed) {
+                            eventName = "";
+                            continue;
+                        }
+                        if (trimmed.startsWith("event:")) {
+                            eventName = trimmed.slice(6).trim();
+                            continue;
+                        }
+                        if (!trimmed.startsWith("data:")) continue;
+                        const dataStr = trimmed.slice(5).trim();
+                        if (!dataStr || dataStr === "[DONE]") continue;
 
+                        let parsed: unknown;
                         try {
-                            const parsed: unknown = JSON.parse(trimmed.slice(6));
-                            const json = asRecord(parsed);
-                            if (!json) continue;
-
-                            const choices = readArray(json, "choices");
-                            const choice = choices ? asRecord(choices[0]) : undefined;
-                            const delta = choice ? readRecord(choice, "delta") : undefined;
-                            const message = (choice ? readRecord(choice, "message") : undefined) || delta;
-
-                            const content = delta ? readString(delta, "content") : undefined;
-                            if (content) {
-                                await writer.write(encoder.encode(`data: ${JSON.stringify({ content })}\n\n`));
-                            }
-
-                            const executedTools = message ? readArray(message, "executed_tools") : undefined;
-                            if (executedTools) {
-                                for (const toolRaw of executedTools) {
-                                    const tool = asRecord(toolRaw);
-                                    if (!tool) continue;
-                                    const sr = parseGroqSearchResults(tool["search_results"]);
-                                    if (sr) searchResults = sr;
-                                }
-                            }
+                            parsed = JSON.parse(dataStr);
                         } catch {
-                            // Skip malformed JSON
+                            continue;
+                        }
+                        const data = asRecord(parsed);
+                        if (!data) continue;
+                        const type = readString(data, "type") || eventName;
+
+                        if (type === "response.output_text.delta") {
+                            const delta = readString(data, "delta");
+                            if (delta) await writeAiSse(writeChunk, encoder, { content: delta });
+                            continue;
+                        }
+
+                        if (
+                            type === "response.output_item.done" ||
+                            type === "response.web_search_call.completed"
+                        ) {
+                            const item =
+                                readRecord(data, "item") ||
+                                (type === "response.web_search_call.completed" ? data : undefined);
+                            if (!item) continue;
+                            const itemType = readString(item, "type");
+                            if (itemType !== "web_search_call") continue;
+                            const fresh: GrokClientResult[] = [];
+                            for (const url of collectUrlsFromWebSearchItem(item)) {
+                                if (seenUrls.has(url)) continue;
+                                seenUrls.add(url);
+                                const result = resultFromUrl(url);
+                                if (result) fresh.push(result);
+                            }
+                            if (fresh.length > 0) {
+                                await writeAiSse(writeChunk, encoder, { results: fresh });
+                            }
+                            continue;
+                        }
+
+                        if (type === "response.output_text.annotation.added") {
+                            const annotation = readRecord(data, "annotation");
+                            if (!annotation) continue;
+                            if (readString(annotation, "type") !== "url_citation") continue;
+                            const url = readString(annotation, "url");
+                            if (!url || citationSeen.has(url)) continue;
+                            citationSeen.add(url);
+                            const title = readString(annotation, "title") || hostnameFromUrl(url);
+                            citationSources.push({ url, title });
+                            continue;
+                        }
+
+                        if (type === "response.failed" || type === "error") {
+                            const errObj = readRecord(data, "error");
+                            const message =
+                                (errObj ? readString(errObj, "message") : undefined) ||
+                                readString(data, "message") ||
+                                "xAI stream failed";
+                            await writeAiSse(writeChunk, encoder, { error: message });
                         }
                     }
                 }
 
-                // Send search results if we found any
-                if (searchResults && searchResults.results.length > 0) {
-                    const sources = searchResults.results.map((result, index) => ({
-                        title: result.title,
-                        url: result.url,
-                        snippet: result.content || "",
-                        index: index + 1,
-                    }));
-                    await writer.write(encoder.encode(`data: ${JSON.stringify({ sources })}\n\n`));
+                const sources =
+                    citationSources.length > 0
+                        ? citationSources
+                        : [...seenUrls].slice(0, 8).flatMap((url) => {
+                              const result = resultFromUrl(url);
+                              return result ? [{ url: result.url, title: result.title }] : [];
+                          });
+                if (sources.length > 0) {
+                    await writeAiSse(writeChunk, encoder, { sources });
                 }
-
-                // Send done signal
-                await writer.write(encoder.encode("data: [DONE]\n\n"));
+                await writeChunk(encoder.encode("data: [DONE]\n\n"));
             } catch (e: unknown) {
                 const msg = e instanceof Error ? e.message : String(e);
-                console.error("[edge-search] Groq streaming handler failed", {
-                    error: msg,
-                });
-                await writer.write(encoder.encode(`data: ${JSON.stringify({ error: msg })}\n\n`));
+                console.error("[edge-search] xAI streaming handler failed", { error: msg });
+                await writeAiSse(writeChunk, encoder, { error: msg });
             } finally {
                 await writer.close();
             }

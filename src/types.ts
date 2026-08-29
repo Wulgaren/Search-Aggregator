@@ -25,6 +25,7 @@ export type AIElements = {
 export type AIDeps = {
     apiFetch: (path: string, init?: RequestInit) => Promise<Response>;
     escapeHtml: (text: string) => string;
+    onGrokResults?: (results: SearchResult[]) => void;
 };
 
 export type AIState = {
@@ -40,6 +41,7 @@ export type AISource = {
 export type AIStreamChunk = {
     content?: string;
     sources?: AISource[];
+    results?: SearchResult[];
     error?: string;
 };
 

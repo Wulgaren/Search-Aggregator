@@ -23,6 +23,7 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
     let braveState: SourceState = { page: 1, hasMore: true, loading: false, results: [], error: null };
     let googleState: SourceState = { page: 1, hasMore: true, loading: false, results: [], error: null };
     let tavilyState: SourceState = { page: 1, hasMore: true, loading: false, results: [], error: null };
+    let grokState: SourceState = { page: 1, hasMore: false, loading: false, results: [], error: null };
     let marginaliaState: SourceState = { page: 1, hasMore: true, loading: false, results: [], error: null };
     let wibyState: SourceState = { page: 1, hasMore: true, loading: false, results: [], error: null };
     let mergedState = { loading: false };
@@ -70,6 +71,7 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
         braveState = { page: 1, hasMore: true, loading: false, results: [], error: null };
         googleState = { page: 1, hasMore: true, loading: false, results: [], error: null };
         tavilyState = { page: 1, hasMore: true, loading: false, results: [], error: null };
+        grokState = { page: 1, hasMore: false, loading: false, results: [], error: null };
         marginaliaState = { page: 1, hasMore: true, loading: false, results: [], error: null };
         wibyState = { page: 1, hasMore: true, loading: false, results: [], error: null };
         mergedState = { loading: false };
@@ -215,6 +217,7 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
         braveState = { page: 1, hasMore: true, loading: false, results: [], error: null };
         googleState = { page: 1, hasMore: true, loading: false, results: [], error: null };
         tavilyState = { page: 1, hasMore: true, loading: false, results: [], error: null };
+        grokState = { page: 1, hasMore: false, loading: false, results: [], error: null };
         marginaliaState = { page: 1, hasMore: true, loading: false, results: [], error: null };
         wibyState = { page: 1, hasMore: true, loading: false, results: [], error: null };
         mergedState = { loading: false };
@@ -270,19 +273,23 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
     }
 
     function renderCommercialGooglePartial() {
-        const googleResults = deduplicateResults(googleState.results);
-        if (googleResults.length === 0) {
+        const partial = deduplicateResults([...googleState.results, ...grokState.results]);
+        if (partial.length === 0) {
             showLoading(elements.commercialResults);
             elements.commercialCount.textContent = '';
             return;
         }
         elements.commercialResults.innerHTML =
-            googleResults
-                .map((result, index) => renderStandardResultArticle(result, index, 'google', 'Google'))
+            partial
+                .map((result, index) => {
+                    const dataSource = result.source === 'grok' ? 'grok' : 'google';
+                    const label = dataSource === 'grok' ? 'Grok' : 'Google';
+                    return renderStandardResultArticle(result, index, dataSource, label);
+                })
                 .join('') + generateSkeletonHTML(3);
         applyNoAnimateToRenderedItems(elements.commercialResults, renderedCommercialUrls);
         attachPrefetchListeners(elements.commercialResults);
-        updateCount(elements.commercialCount, googleResults.length, true);
+        updateCount(elements.commercialCount, partial.length, true);
     }
 
     function renderNoncommercialMarginaliaPartial() {
@@ -364,6 +371,42 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
     function fetchTavily(query: string) {
         if (currentQuery === query && sessionAbort)
             void fetchSource('tavily', query, 1, searchSessionId, sessionAbort.signal);
+    }
+
+    function ingestGrokResults(results: SearchResult[]) {
+        if (!currentQuery || results.length === 0) return;
+        const seen = new Set(grokState.results.map((r) => getDedupeKey(r.url)));
+        let added = false;
+        for (const result of results) {
+            const key = getDedupeKey(result.url);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const next: SearchResult = {
+                title: result.title,
+                url: result.url,
+                snippet: result.snippet ?? '',
+                source: 'grok',
+            };
+            if (result.displayUrl) next.displayUrl = result.displayUrl;
+            grokState.results.push(next);
+            added = true;
+        }
+        if (!added) return;
+        if (deps.isMergedView()) {
+            updateMergedPage1();
+            return;
+        }
+        if (page1Settled.google) {
+            updateCommercialPage1();
+            return;
+        }
+        elements.commercialResults.innerHTML =
+            grokState.results
+                .map((result, index) => renderStandardResultArticle(result, index, 'grok', 'Grok'))
+                .join('') + generateSkeletonHTML(3);
+        applyNoAnimateToRenderedItems(elements.commercialResults, renderedCommercialUrls);
+        attachPrefetchListeners(elements.commercialResults);
+        updateCount(elements.commercialCount, grokState.results.length, true);
     }
 
     function forceRenderMergedIfNeeded() {
@@ -465,7 +508,7 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
     function renderCommercialResults() {
         const interleaved = deduplicateResults([
             ...googleState.results,
-            ...interleaveArrays(braveState.results, tavilyState.results),
+            ...interleaveArrays(braveState.results, tavilyState.results, grokState.results),
         ]);
         const anyLoading = braveState.loading || googleState.loading || tavilyState.loading;
         if (interleaved.length === 0) {
@@ -481,14 +524,23 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
             .map((result, index) => {
                 const dataSource = result.source || 'brave';
                 const label =
-                    dataSource === 'google' ? 'Google' : dataSource === 'tavily' ? 'Tavily' : 'Brave';
+                    dataSource === 'google'
+                        ? 'Google'
+                        : dataSource === 'tavily'
+                          ? 'Tavily'
+                          : dataSource === 'grok'
+                            ? 'Grok'
+                            : 'Brave';
                 return renderStandardResultArticle(result, index, dataSource, label);
             })
             .join('');
         applyNoAnimateToRenderedItems(elements.commercialResults, renderedCommercialUrls);
         attachPrefetchListeners(elements.commercialResults);
         const totalResults =
-            braveState.results.length + googleState.results.length + tavilyState.results.length;
+            braveState.results.length +
+            googleState.results.length +
+            tavilyState.results.length +
+            grokState.results.length;
         const hasMore = braveState.hasMore || googleState.hasMore || tavilyState.hasMore;
         updateCount(elements.commercialCount, totalResults, hasMore);
         if (hasMore) attachSentinel(elements.commercialResults, 'commercial');
@@ -533,7 +585,7 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
         const allResults: MergedItem[] = [];
         const seen = new Set<string>();
         pushGoogleMarginaliaPair(seen, allResults);
-        const rest = interleaveArrays(braveState.results, tavilyState.results, wibyState.results);
+        const rest = interleaveArrays(braveState.results, tavilyState.results, grokState.results, wibyState.results);
         for (const result of rest) {
             const type = result.source === 'wiby' ? 'noncommercial' : 'commercial';
             maybePushMerged(type, result, seen, allResults);
@@ -567,7 +619,9 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
                             ? 'Google'
                             : item.result.source === 'tavily'
                               ? 'Tavily'
-                              : 'Brave'
+                              : item.result.source === 'grok'
+                                ? 'Grok'
+                                : 'Brave'
                         : item.result.source === 'wiby'
                           ? 'Wiby'
                           : 'Marginalia';
@@ -597,6 +651,7 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
         for (const result of googleState.results) commercialUrls.add(getDedupeKey(result.url));
         for (const result of braveState.results) commercialUrls.add(getDedupeKey(result.url));
         for (const result of tavilyState.results) commercialUrls.add(getDedupeKey(result.url));
+        for (const result of grokState.results) commercialUrls.add(getDedupeKey(result.url));
         return commercialUrls;
     }
 
@@ -637,6 +692,7 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
         startSearch,
         fetchGoogle,
         fetchTavily,
+        ingestGrokResults,
         forceRenderMergedIfNeeded,
         getCurrentQuery,
     };
@@ -756,11 +812,20 @@ function sanitizeSnippet(html: string) {
 
 function getResultEngine(result: SearchResult, dataSource: string): string {
     const s = result.source;
-    if (s === 'google' || s === 'brave' || s === 'tavily' || s === 'marginalia' || s === 'wiby') return s;
+    if (
+        s === 'google' ||
+        s === 'brave' ||
+        s === 'tavily' ||
+        s === 'grok' ||
+        s === 'marginalia' ||
+        s === 'wiby'
+    )
+        return s;
     if (
         dataSource === 'google' ||
         dataSource === 'brave' ||
         dataSource === 'tavily' ||
+        dataSource === 'grok' ||
         dataSource === 'marginalia' ||
         dataSource === 'wiby'
     )

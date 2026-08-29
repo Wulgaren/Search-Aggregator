@@ -32,7 +32,7 @@ Colocate as `*.test.ts` next to sources (`src/…`, `api/…`). Prefer testing e
 
 ### G — Edge API libs
 - Files: `api/lib/search-route.ts`, `api/lib/google-search.ts` (+ thin tests around `api/search.ts` / `api/ai.ts` handlers if exportable)
-- Cases: missing `q` → 400; source routing; google token/cache helpers with mocked `fetch`/`env`; graceful empty when Google unset; AI handler rejects bad body (mock Groq)
+- Cases: missing `q` → 400; source routing; google token/cache helpers with mocked `fetch`/`env`; graceful empty when Google unset; AI handler rejects bad body (mock xAI)
 
 ## Conventions
 - `describe`/`it` from `vitest`; assert with `expect`
