@@ -2,6 +2,10 @@
 
 ## Struggle / Resolution
 
+### Exa Search has no browser CORS
+- **Struggle:** Calling `api.exa.ai` from the page fails outside localhost; Exa intends keys to stay server-side.
+- **Resolution:** Fetch Exa from Vercel Edge (`EXA_API_KEY`, `source=exa`) like Brave. Client does Exa first, then one unscoped `/api/search` for Brave/Marginalia/Wiby.
+
 ### Node ≥25 `localStorage` breaks Vitest + jsdom
 - **Struggle:** On Node 25+, native Web Storage shadows jsdom. Bare `localStorage.clear()` throws (`undefined`), and `api-keys` tests fail. Top-level `test.execArgv` is Vitest 4-only.
 - **Resolution:** Use `pool: 'forks'` + `poolOptions.forks.execArgv: ['--no-webstorage']` (gate on `nodeMajor >= 25`). Optionally `environmentOptions.jsdom.url: 'http://localhost/'` for opaque-origin SecurityError. `NODE_OPTIONS=--no-webstorage` also works as a fallback.

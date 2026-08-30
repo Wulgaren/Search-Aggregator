@@ -1,12 +1,8 @@
-export type EarlyFetchKey = 'brave' | 'google' | 'tavily' | 'marginalia' | 'wiby' | 'images' | 'infobox' | 'utility';
+export type EarlyFetchKey = 'exa' | 'images' | 'infobox' | 'utility';
 
 export type EarlyFetchState = {
     query: string;
-    google?: Promise<Response>;
-    brave?: Promise<Response>;
-    tavily?: Promise<Response>;
-    marginalia?: Promise<Response>;
-    wiby?: Promise<Response>;
+    exa?: Promise<Response>;
     images?: Promise<Response>;
     infobox?: Promise<Response>;
     utility?: Promise<Response>;
@@ -58,7 +54,6 @@ export type ImageElements = {
 
 export type ImageDeps = {
     apiFetch: (path: string, init?: RequestInit) => Promise<Response>;
-    takeEarlyFetch: (key: 'images', query: string) => Promise<Response | null>;
     escapeHtml: (text: string) => string;
 };
 
@@ -149,9 +144,8 @@ export type SourcePayload = {
 };
 
 export type SearchApiResponse = {
+    exa?: SourcePayload;
     brave?: SourcePayload;
-    google?: SourcePayload;
-    tavily?: SourcePayload;
     marginalia?: SourcePayload;
     wiby?: SourcePayload;
 };
@@ -180,46 +174,9 @@ export type SearchResultsElements = {
 
 export type SearchDeps = {
     apiFetch: (path: string, init?: RequestInit) => Promise<Response>;
-    takeEarlyFetch: (
-        key: 'brave' | 'google' | 'tavily' | 'marginalia' | 'wiby',
-        query: string
-    ) => Promise<Response | null>;
+    takeEarlyFetch: (key: 'exa', query: string) => Promise<Response | null>;
     isMergedView: () => boolean;
-    hasGoogleSearchConfigured: () => boolean;
-    hasTavilySearchConfigured: () => boolean;
-    openApiSettingsDialog: (message?: string) => void;
-    onGoogleCorrection?: (query: string, correctedQuery: string) => void;
 };
-
-export type StoredGoogleToken = { accessToken: string; expiresAtMs: number };
-export type ApiSecretsFields = { googleCx: string; googleServiceAccount: string; tavilyApiKey: string };
-export type ApplyApiSecretsResult = { ok: true } | { ok: false; error: string };
-
-export type ServiceAccountConfig = {
-    client_email: string;
-    private_key: string;
-};
-export type PartialServiceAccountConfig = {
-    client_email?: string;
-    private_key?: string;
-};
-
-export type OAuthTokenErrorData = { error_description?: string };
-export type GoogleApiErrorData = { error?: { message?: string } };
-export type GoogleWebItem = { title: string; link: string; displayLink: string; snippet?: string };
-export type GoogleImageMeta = { thumbnailLink?: string; width?: number; height?: number; contextLink?: string };
-export type GoogleImageItem = { title?: string; link?: string; image?: GoogleImageMeta };
-export type GoogleImageCandidate = {
-    thumbnail?: string;
-    full?: string;
-    title: string;
-    sourceUrl?: string;
-    width?: number;
-    height?: number;
-    source?: string;
-};
-
-export type SearchHandler = (request: Request) => Promise<Response>;
 
 /** Utility card kinds (Issues 3–5). */
 export type UtilityKind = 'currency' | 'translate' | 'timezone';

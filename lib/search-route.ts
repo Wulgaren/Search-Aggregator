@@ -183,15 +183,24 @@ export async function aggregateEdgeRequest(request: Request): Promise<Response> 
             null,
     });
 
-    if (source === "google") {
-        const body = {
-            error:
-                "Google Custom Search runs in the browser (configure cx + service account in the site settings).",
-        };
+    if (source === "exa") {
+        let exa: SearchSourcePayload | { error: string; results: SearchResultItem[]; hasMore: boolean };
+        try {
+            exa = await fetchExa(searchQuery, page);
+        } catch (e: unknown) {
+            exa = {
+                error: e instanceof Error ? e.message : "Failed to fetch Exa results",
+                results: [],
+                hasMore: false,
+            };
+        }
+        const body = { page, exa };
         logSearchResponse(body);
         return new Response(JSON.stringify(body), {
-            status: 400,
-            headers: { "Content-Type": "application/json" },
+            headers: {
+                "Content-Type": "application/json",
+                "Cache-Control": SEARCH_JSON_CACHE,
+            },
         });
     }
 
@@ -275,17 +284,6 @@ export async function aggregateEdgeRequest(request: Request): Promise<Response> 
     }
 
     if (source === "images") {
-        if (imageSource === "google" || !imageSource) {
-            const body = {
-                error: "Google and combined image search are handled in the browser",
-            };
-            logSearchResponse(body);
-            return new Response(JSON.stringify(body), {
-                status: 400,
-                headers: { "Content-Type": "application/json" },
-            });
-        }
-
         const braveImages = await fetchBraveImages(
             searchQuery,
             page,
@@ -369,6 +367,86 @@ export async function aggregateEdgeRequest(request: Request): Promise<Response> 
             "Cache-Control": SEARCH_JSON_CACHE,
         },
     });
+}
+
+function parseExaErrorMessage(data: unknown, status: number): string {
+    if (!isRecord(data)) return `Exa API error: ${status}`;
+    return readString(data, "error") || readString(data, "message") || `Exa API error: ${status}`;
+}
+
+function exaSnippet(item: Record<string, unknown>): string {
+    const highlights = readArray(item, "highlights");
+    if (highlights) {
+        const parts = highlights.flatMap((h) => {
+            if (typeof h === "string" && h) return [h];
+            return [];
+        });
+        if (parts.length > 0) return parts.join(" ");
+    }
+    return readString(item, "text") || "";
+}
+
+async function fetchExa(query: string, page: number): Promise<SearchSourcePayload> {
+    const apiKey = process.env["EXA_API_KEY"];
+    if (!apiKey) {
+        console.error("[edge-search] Exa API key not configured");
+        throw new Error("Exa API key not configured");
+    }
+
+    if (page > 1) {
+        return { results: [], hasMore: false, totalResults: "0" };
+    }
+
+    const response = await fetch("https://api.exa.ai/search", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+            query,
+            type: "auto",
+            numResults: 10,
+            contents: { highlights: true },
+        }),
+    });
+
+    if (!response.ok) {
+        const errorData: unknown = await response.json().catch(() => ({}));
+        throw new Error(parseExaErrorMessage(errorData, response.status));
+    }
+
+    const data: unknown = await response.json();
+    const dataRecord = asRecord(data);
+    const rawResults = dataRecord ? (readArray(dataRecord, "results") ?? []) : [];
+    const results: SearchResultItem[] = rawResults.flatMap((raw) => {
+        const item = asRecord(raw);
+        if (!item) return [];
+        const itemUrl = readString(item, "url");
+        const title = readString(item, "title");
+        if (!itemUrl || !title) return [];
+        let displayUrl: string;
+        try {
+            displayUrl = new URL(itemUrl).hostname;
+        } catch {
+            displayUrl = itemUrl;
+        }
+        return [
+            {
+                title,
+                url: itemUrl,
+                displayUrl,
+                snippet: exaSnippet(item),
+                source: "exa",
+            },
+        ];
+    });
+
+    return {
+        results,
+        hasMore: false,
+        totalResults: String(results.length),
+    };
 }
 
 async function fetchBrave(

@@ -10,7 +10,8 @@ import type {
 import { redirectToGoogleSearch } from './query-bangs';
 import { asRecord, isRecord, readArray, readBoolean, readString } from './unknown';
 
-type Page1Source = 'brave' | 'google' | 'tavily' | 'marginalia' | 'wiby';
+type Page1Source = 'exa' | 'rest';
+type FetchSource = 'exa' | 'brave' | 'marginalia' | 'wiby';
 
 function isAbortError(error: unknown): boolean {
     return isRecord(error) && readString(error, 'name') === 'AbortError';
@@ -20,20 +21,19 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
     let currentQuery = '';
     let searchSessionId = 0;
     let sessionAbort: AbortController | null = null;
-    let braveState: SourceState = { page: 1, hasMore: true, loading: false, results: [], error: null };
-    let googleState: SourceState = { page: 1, hasMore: true, loading: false, results: [], error: null };
-    let tavilyState: SourceState = { page: 1, hasMore: true, loading: false, results: [], error: null };
-    let marginaliaState: SourceState = { page: 1, hasMore: true, loading: false, results: [], error: null };
-    let wibyState: SourceState = { page: 1, hasMore: true, loading: false, results: [], error: null };
+    let exaState: SourceState = emptySourceState();
+    let braveState: SourceState = emptySourceState();
+    let marginaliaState: SourceState = emptySourceState();
+    let wibyState: SourceState = emptySourceState();
     let mergedState = { loading: false };
     let renderedCommercialUrls = new Set<string>();
     let renderedNoncommercialUrls = new Set<string>();
     let renderedMergedUrls = new Set<string>();
     let googleFallbackRedirected = false;
-    let page1Settled: Record<Page1Source, boolean> = createPage1Settled(deps);
+    let page1Settled: Record<Page1Source, boolean> = createPage1Settled();
 
     function resetPage1Settled() {
-        page1Settled = createPage1Settled(deps);
+        page1Settled = createPage1Settled();
     }
 
     function abortActiveSession() {
@@ -49,35 +49,24 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
         return sessionAbort.signal;
     }
 
-    function restGateReady() {
-        return (
-            page1Settled.google &&
-            page1Settled.brave &&
-            page1Settled.tavily &&
-            page1Settled.marginalia &&
-            page1Settled.wiby
-        );
-    }
-
-    function googleMarginaliaPairReady() {
-        return page1Settled.google && page1Settled.marginalia;
-    }
-
-    function reset() {
-        abortActiveSession();
-        searchSessionId += 1;
-        currentQuery = '';
-        braveState = { page: 1, hasMore: true, loading: false, results: [], error: null };
-        googleState = { page: 1, hasMore: true, loading: false, results: [], error: null };
-        tavilyState = { page: 1, hasMore: true, loading: false, results: [], error: null };
-        marginaliaState = { page: 1, hasMore: true, loading: false, results: [], error: null };
-        wibyState = { page: 1, hasMore: true, loading: false, results: [], error: null };
+    function resetSourceStates() {
+        exaState = emptySourceState();
+        braveState = emptySourceState();
+        marginaliaState = emptySourceState();
+        wibyState = emptySourceState();
         mergedState = { loading: false };
         renderedCommercialUrls = new Set();
         renderedNoncommercialUrls = new Set();
         renderedMergedUrls = new Set();
         googleFallbackRedirected = false;
         resetPage1Settled();
+    }
+
+    function reset() {
+        abortActiveSession();
+        searchSessionId += 1;
+        currentQuery = '';
+        resetSourceStates();
         elements.commercialResults.innerHTML = `<div class="empty-state"><p>Commercial results will appear here</p></div>`;
         elements.noncommercialResults.innerHTML = `<div class="empty-state"><p>Non-commercial results will appear here</p></div>`;
         elements.mergedResults.innerHTML = `<div class="empty-state"><p>Search results will appear here</p></div>`;
@@ -124,8 +113,20 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
         window.sentinels = { commercialSentinel, noncommercialSentinel, mergedSentinel };
     }
 
+    function applyPayload(state: SourceState, sourceData: SourcePayload | undefined) {
+        if (sourceData?.error) {
+            state.hasMore = false;
+            state.error = sourceData.error;
+            return;
+        }
+        if (!sourceData) return;
+        state.hasMore = sourceData.hasMore;
+        state.results = [...state.results, ...sourceData.results];
+        state.error = null;
+    }
+
     async function fetchSource(
-        source: 'brave' | 'google' | 'tavily' | 'marginalia' | 'wiby',
+        source: FetchSource,
         query: string,
         page: number,
         sessionId: number,
@@ -137,12 +138,12 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
         try {
             let response: Response;
             const fetchInit = { signal };
-            if (page === 1) {
-                const early = await deps.takeEarlyFetch(source, query);
+            if (page === 1 && source === 'exa') {
+                const early = await deps.takeEarlyFetch('exa', query);
                 response =
                     early ??
                     (await deps.apiFetch(
-                        `/api/search?q=${encodeURIComponent(query)}&page=${page}&source=${source}`,
+                        `/api/search?q=${encodeURIComponent(query)}&page=${page}&source=exa`,
                         fetchInit
                     ));
             } else {
@@ -155,44 +156,18 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
             const raw: unknown = await response.json();
             const data = parseSearchApiResponse(raw);
             if (sessionId !== searchSessionId || query !== currentQuery) return;
-            const sourceData = data[source];
-            if (sourceData?.error) {
-                state.hasMore = false;
-                state.error = sourceData.error;
-                if (source === 'google' && shouldOpenGoogleSettings(String(sourceData.error))) {
-                    if (!maybeRedirectToGoogleFallback(query, sessionId, page)) {
-                        deps.openApiSettingsDialog(String(sourceData.error));
-                    }
-                }
-            } else if (sourceData) {
-                state.hasMore = sourceData.hasMore;
-                state.results = [...state.results, ...sourceData.results];
-                state.error = null;
-                if (source === 'google' && page === 1 && sourceData.correctedQuery && sourceData.correctedQuery !== query) {
-                    deps.onGoogleCorrection?.(query, sourceData.correctedQuery);
-                }
-            }
-            if (source === 'google') applyBraveFallback(data, page, sessionId, query);
+            applyPayload(state, data[source]);
         } catch (error) {
             if (isAbortError(error)) return;
-            const errMsg = error instanceof Error ? error.message : String(error);
             state.hasMore = false;
-            state.error = errMsg;
-            if (source === 'google' && shouldOpenGoogleSettings(errMsg)) {
-                if (!maybeRedirectToGoogleFallback(query, sessionId, page)) {
-                    deps.openApiSettingsDialog(errMsg);
-                }
-            }
+            state.error = error instanceof Error ? error.message : String(error);
         } finally {
             if (sessionId === searchSessionId && query === currentQuery) state.loading = false;
         }
 
         if (sessionId !== searchSessionId || query !== currentQuery) return;
-        if ((source === 'brave' || source === 'google' || source === 'tavily') && page === 1) {
-            maybeRedirectToGoogleFallback(query, sessionId, page);
-        }
-        if (page === 1) {
-            page1Settled[source] = true;
+        if (page === 1 && source === 'exa') {
+            page1Settled.exa = true;
             updatePage1Views();
             return;
         }
@@ -207,30 +182,56 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
         }
     }
 
-    function startSearch(query: string) {
+    async function fetchRest(query: string, sessionId: number, signal: AbortSignal) {
+        if (sessionId !== searchSessionId || query !== currentQuery) return;
+        braveState.loading = true;
+        marginaliaState.loading = true;
+        wibyState.loading = true;
+        try {
+            const response = await deps.apiFetch(`/api/search?q=${encodeURIComponent(query)}&page=1`, { signal });
+            if (!response.ok) throw new Error(`Search failed: ${response.status}`);
+            const raw: unknown = await response.json();
+            const data = parseSearchApiResponse(raw);
+            if (sessionId !== searchSessionId || query !== currentQuery) return;
+            applyPayload(braveState, data.brave);
+            applyPayload(marginaliaState, data.marginalia);
+            applyPayload(wibyState, data.wiby);
+        } catch (error) {
+            if (isAbortError(error)) return;
+            const errMsg = error instanceof Error ? error.message : String(error);
+            for (const state of [braveState, marginaliaState, wibyState]) {
+                state.hasMore = false;
+                state.error = errMsg;
+            }
+        } finally {
+            if (sessionId === searchSessionId && query === currentQuery) {
+                braveState.loading = false;
+                marginaliaState.loading = false;
+                wibyState.loading = false;
+            }
+        }
+
+        if (sessionId !== searchSessionId || query !== currentQuery) return;
+        page1Settled.rest = true;
+        maybeRedirectToGoogleFallback(query, sessionId);
+        updatePage1Views();
+    }
+
+    async function startSearch(query: string): Promise<boolean> {
         currentQuery = query;
         searchSessionId += 1;
         const sessionId = searchSessionId;
         const signal = beginSession();
-        braveState = { page: 1, hasMore: true, loading: false, results: [], error: null };
-        googleState = { page: 1, hasMore: true, loading: false, results: [], error: null };
-        tavilyState = { page: 1, hasMore: true, loading: false, results: [], error: null };
-        marginaliaState = { page: 1, hasMore: true, loading: false, results: [], error: null };
-        wibyState = { page: 1, hasMore: true, loading: false, results: [], error: null };
-        mergedState = { loading: false };
-        renderedCommercialUrls = new Set();
-        renderedNoncommercialUrls = new Set();
-        renderedMergedUrls = new Set();
-        googleFallbackRedirected = false;
-        resetPage1Settled();
+        resetSourceStates();
         showLoading(elements.commercialResults);
         showLoading(elements.noncommercialResults);
         showLoading(elements.mergedResults);
         elements.commercialCount.textContent = '';
         elements.noncommercialCount.textContent = '';
-        void fetchSource('brave', query, 1, sessionId, signal);
-        void fetchSource('marginalia', query, 1, sessionId, signal);
-        void fetchSource('wiby', query, 1, sessionId, signal);
+        await fetchSource('exa', query, 1, sessionId, signal);
+        const stillCurrent = sessionId === searchSessionId && query === currentQuery;
+        if (stillCurrent) void fetchRest(query, sessionId, signal);
+        return stillCurrent;
     }
 
     function updatePage1Views() {
@@ -243,134 +244,77 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
     }
 
     function updateCommercialPage1() {
-        if (!googleMarginaliaPairReady()) return;
-        if (!restGateReady()) {
-            renderCommercialGooglePartial();
+        if (!page1Settled.exa) return;
+        if (!page1Settled.rest) {
+            renderCommercialExaPartial();
             return;
         }
         renderCommercialResults();
     }
 
     function updateNoncommercialPage1() {
-        if (!googleMarginaliaPairReady()) return;
-        if (!restGateReady()) {
-            renderNoncommercialMarginaliaPartial();
-            return;
-        }
+        if (!page1Settled.rest) return;
         renderNoncommercialResults();
     }
 
     function updateMergedPage1() {
-        if (!googleMarginaliaPairReady()) return;
-        if (!restGateReady()) {
-            renderMergedPairPartial();
+        if (!page1Settled.exa) return;
+        if (!page1Settled.rest) {
+            renderMergedExaPartial();
             return;
         }
         renderMergedResults();
     }
 
-    function renderCommercialGooglePartial() {
-        const googleResults = deduplicateResults(googleState.results);
-        if (googleResults.length === 0) {
+    function renderCommercialExaPartial() {
+        const exaResults = deduplicateResults(exaState.results);
+        if (exaResults.length === 0) {
             showLoading(elements.commercialResults);
             elements.commercialCount.textContent = '';
             return;
         }
         elements.commercialResults.innerHTML =
-            googleResults
-                .map((result, index) => renderStandardResultArticle(result, index, 'google', 'Google'))
-                .join('') + generateSkeletonHTML(3);
+            exaResults.map((result, index) => renderStandardResultArticle(result, index, 'exa', 'Exa')).join('') +
+            generateSkeletonHTML(3);
         applyNoAnimateToRenderedItems(elements.commercialResults, renderedCommercialUrls);
         attachPrefetchListeners(elements.commercialResults);
-        updateCount(elements.commercialCount, googleResults.length, true);
+        updateCount(elements.commercialCount, exaResults.length, true);
     }
 
-    function renderNoncommercialMarginaliaPartial() {
-        const commercialUrls = collectCommercialUrlKeys();
-        const results = deduplicateResults(marginaliaState.results).filter(
-            (result) => !commercialUrls.has(getDedupeKey(result.url))
-        );
-        if (results.length === 0) {
-            showLoading(elements.noncommercialResults);
-            elements.noncommercialCount.textContent = '';
-            return;
-        }
-        elements.noncommercialResults.innerHTML =
-            results
-                .map((result, index) => renderStandardResultArticle(result, index, 'marginalia', 'Marginalia'))
-                .join('') + generateSkeletonHTML(3);
-        applyNoAnimateToRenderedItems(elements.noncommercialResults, renderedNoncommercialUrls);
-        attachPrefetchListeners(elements.noncommercialResults);
-        updateCount(elements.noncommercialCount, results.length, true);
-    }
-
-    function renderMergedPairPartial() {
-        const allResults: MergedItem[] = [];
-        const seen = new Set<string>();
-        pushGoogleMarginaliaPair(seen, allResults);
-        if (allResults.length === 0) {
+    function renderMergedExaPartial() {
+        const exaResults = deduplicateResults(exaState.results);
+        if (exaResults.length === 0) {
             showLoading(elements.mergedResults);
             return;
         }
         elements.mergedResults.innerHTML =
-            allResults
-                .map((item, index) =>
-                    renderStandardResultArticle(
-                        item.result,
-                        index,
-                        item.type === 'commercial' ? 'commercial' : 'noncommercial',
-                        item.type === 'commercial' ? 'Google' : 'Marginalia',
-                        'result-source'
-                    )
+            exaResults
+                .map((result, index) =>
+                    renderStandardResultArticle(result, index, 'commercial', 'Exa', 'result-source')
                 )
                 .join('') + generateSkeletonHTML(3);
         applyNoAnimateToRenderedItems(elements.mergedResults, renderedMergedUrls);
         attachPrefetchListeners(elements.mergedResults);
     }
 
-    function applyBraveFallback(data: SearchApiResponse, page: number, sessionId: number, query: string) {
-        const braveData = data.brave;
-        if (!braveData || braveData.error || braveData.results.length === 0) return;
-        if (sessionId !== searchSessionId || query !== currentQuery) return;
-        if (braveState.results.length > 0 || braveState.loading) return;
-        braveState.hasMore = braveData.hasMore;
-        braveState.results =
-            page === 1 ? braveData.results : deduplicateResults([...braveState.results, ...braveData.results]);
-        braveState.error = null;
-    }
-
-    function maybeRedirectToGoogleFallback(query: string, sessionId: number, page: number): boolean {
-        if (page !== 1 || googleFallbackRedirected) return false;
+    function maybeRedirectToGoogleFallback(query: string, sessionId: number): boolean {
+        if (googleFallbackRedirected) return false;
         if (sessionId !== searchSessionId || query !== currentQuery) return false;
-        if (braveState.loading || googleState.loading || tavilyState.loading) return false;
-        if (braveState.results.length > 0 || googleState.results.length > 0 || tavilyState.results.length > 0)
-            return false;
-
-        const googleConfigured = deps.hasGoogleSearchConfigured();
-        const braveFailed = Boolean(braveState['error']);
-        const googleFailed = googleConfigured ? Boolean(googleState['error']) : true;
-        if (!braveFailed || !googleFailed) return false;
+        if (!page1Settled.exa || !page1Settled.rest) return false;
+        if (exaState.loading || braveState.loading) return false;
+        if (exaState.results.length > 0 || braveState.results.length > 0) return false;
+        if (!exaState.error || !braveState.error) return false;
 
         googleFallbackRedirected = true;
         redirectToGoogleSearch(query);
         return true;
     }
 
-    function fetchGoogle(query: string) {
-        if (currentQuery === query && sessionAbort)
-            void fetchSource('google', query, 1, searchSessionId, sessionAbort.signal);
-    }
-
-    function fetchTavily(query: string) {
-        if (currentQuery === query && sessionAbort)
-            void fetchSource('tavily', query, 1, searchSessionId, sessionAbort.signal);
-    }
-
     function forceRenderMergedIfNeeded() {
         if (!deps.isMergedView() || !currentQuery) return;
-        if (!googleMarginaliaPairReady()) return;
-        if (!restGateReady()) {
-            renderMergedPairPartial();
+        if (!page1Settled.exa) return;
+        if (!page1Settled.rest) {
+            renderMergedExaPartial();
             return;
         }
         renderMergedResults();
@@ -382,26 +326,12 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
 
     async function loadMoreCommercial() {
         const braveNeedsMore = braveState.hasMore && !braveState.loading;
-        const googleNeedsMore = googleState.hasMore && !googleState.loading;
-        const tavilyNeedsMore = tavilyState.hasMore && !tavilyState.loading;
-        if (!braveNeedsMore && !googleNeedsMore && !tavilyNeedsMore) return;
+        if (!braveNeedsMore) return;
         if (!sessionAbort) return;
         const signal = sessionAbort.signal;
         showLoadingMore(elements.commercialResults);
-        const promises: Promise<void>[] = [];
-        if (braveNeedsMore) {
-            braveState.page += 1;
-            promises.push(fetchSource('brave', currentQuery, braveState.page, searchSessionId, signal));
-        }
-        if (googleNeedsMore) {
-            googleState.page += 1;
-            promises.push(fetchSource('google', currentQuery, googleState.page, searchSessionId, signal));
-        }
-        if (tavilyNeedsMore) {
-            tavilyState.page += 1;
-            promises.push(fetchSource('tavily', currentQuery, tavilyState.page, searchSessionId, signal));
-        }
-        await Promise.all(promises);
+        braveState.page += 1;
+        await fetchSource('brave', currentQuery, braveState.page, searchSessionId, signal);
         removeLoadingMore(elements.commercialResults);
     }
 
@@ -426,12 +356,9 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
 
     async function loadMoreMergedResults() {
         const braveNeedsMore = braveState.hasMore && !braveState.loading;
-        const googleNeedsMore = googleState.hasMore && !googleState.loading;
-        const tavilyNeedsMore = tavilyState.hasMore && !tavilyState.loading;
         const marginaliaNeedsMore = marginaliaState.hasMore && !marginaliaState.loading;
         const wibyNeedsMore = wibyState.hasMore && !wibyState.loading;
-        if (!braveNeedsMore && !googleNeedsMore && !tavilyNeedsMore && !marginaliaNeedsMore && !wibyNeedsMore)
-            return;
+        if (!braveNeedsMore && !marginaliaNeedsMore && !wibyNeedsMore) return;
         if (!sessionAbort) return;
         const signal = sessionAbort.signal;
         mergedState.loading = true;
@@ -440,14 +367,6 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
         if (braveNeedsMore) {
             braveState.page += 1;
             promises.push(fetchSource('brave', currentQuery, braveState.page, searchSessionId, signal));
-        }
-        if (googleNeedsMore) {
-            googleState.page += 1;
-            promises.push(fetchSource('google', currentQuery, googleState.page, searchSessionId, signal));
-        }
-        if (tavilyNeedsMore) {
-            tavilyState.page += 1;
-            promises.push(fetchSource('tavily', currentQuery, tavilyState.page, searchSessionId, signal));
         }
         if (marginaliaNeedsMore) {
             marginaliaState.page += 1;
@@ -463,15 +382,12 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
     }
 
     function renderCommercialResults() {
-        const interleaved = deduplicateResults([
-            ...googleState.results,
-            ...interleaveArrays(braveState.results, tavilyState.results),
-        ]);
-        const anyLoading = braveState.loading || googleState.loading || tavilyState.loading;
+        const interleaved = deduplicateResults([...exaState.results, ...braveState.results]);
+        const anyLoading = braveState.loading || exaState.loading;
         if (interleaved.length === 0) {
             if (!anyLoading) {
                 elements.commercialResults.innerHTML =
-                    googleState.error && braveState.error && (!deps.hasTavilySearchConfigured() || tavilyState.error)
+                    exaState.error && braveState.error
                         ? `<div class="error-state"><span class="error-icon">⚠</span><span class="error-message">Something went wrong</span></div>`
                         : `<div class="empty-state"><p>No results found</p></div>`;
             }
@@ -479,17 +395,15 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
         }
         elements.commercialResults.innerHTML = interleaved
             .map((result, index) => {
-                const dataSource = result.source || 'brave';
-                const label =
-                    dataSource === 'google' ? 'Google' : dataSource === 'tavily' ? 'Tavily' : 'Brave';
+                const dataSource = result.source === 'exa' ? 'exa' : 'brave';
+                const label = dataSource === 'exa' ? 'Exa' : 'Brave';
                 return renderStandardResultArticle(result, index, dataSource, label);
             })
             .join('');
         applyNoAnimateToRenderedItems(elements.commercialResults, renderedCommercialUrls);
         attachPrefetchListeners(elements.commercialResults);
-        const totalResults =
-            braveState.results.length + googleState.results.length + tavilyState.results.length;
-        const hasMore = braveState.hasMore || googleState.hasMore || tavilyState.hasMore;
+        const totalResults = exaState.results.length + braveState.results.length;
+        const hasMore = braveState.hasMore;
         updateCount(elements.commercialCount, totalResults, hasMore);
         if (hasMore) attachSentinel(elements.commercialResults, 'commercial');
     }
@@ -532,24 +446,19 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
     function renderMergedResults() {
         const allResults: MergedItem[] = [];
         const seen = new Set<string>();
-        pushGoogleMarginaliaPair(seen, allResults);
-        const rest = interleaveArrays(braveState.results, tavilyState.results, wibyState.results);
+        pushExaMarginaliaPair(seen, allResults);
+        const rest = interleaveArrays(braveState.results, wibyState.results);
         for (const result of rest) {
             const type = result.source === 'wiby' ? 'noncommercial' : 'commercial';
             maybePushMerged(type, result, seen, allResults);
         }
         const anyLoading =
+            exaState.loading ||
             braveState.loading ||
-            googleState.loading ||
-            tavilyState.loading ||
             marginaliaState.loading ||
             wibyState.loading;
         const allErrors = Boolean(
-            googleState.error &&
-                marginaliaState.error &&
-                braveState.error &&
-                wibyState.error &&
-                (!deps.hasTavilySearchConfigured() || tavilyState.error)
+            exaState.error && marginaliaState.error && braveState.error && wibyState.error
         );
         if (allResults.length === 0) {
             if (!anyLoading) {
@@ -563,11 +472,9 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
             .map((item, index) => {
                 const sourceLabel =
                     item.type === 'commercial'
-                        ? item.result.source === 'google'
-                            ? 'Google'
-                            : item.result.source === 'tavily'
-                              ? 'Tavily'
-                              : 'Brave'
+                        ? item.result.source === 'exa'
+                            ? 'Exa'
+                            : 'Brave'
                         : item.result.source === 'wiby'
                           ? 'Wiby'
                           : 'Marginalia';
@@ -582,51 +489,48 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
             .join('');
         applyNoAnimateToRenderedItems(elements.mergedResults, renderedMergedUrls);
         attachPrefetchListeners(elements.mergedResults);
-        if (
-            braveState.hasMore ||
-            googleState.hasMore ||
-            tavilyState.hasMore ||
-            marginaliaState.hasMore ||
-            wibyState.hasMore
-        )
+        if (braveState.hasMore || marginaliaState.hasMore || wibyState.hasMore)
             attachSentinel(elements.mergedResults, 'merged');
     }
 
     function collectCommercialUrlKeys() {
         const commercialUrls = new Set<string>();
-        for (const result of googleState.results) commercialUrls.add(getDedupeKey(result.url));
+        for (const result of exaState.results) commercialUrls.add(getDedupeKey(result.url));
         for (const result of braveState.results) commercialUrls.add(getDedupeKey(result.url));
-        for (const result of tavilyState.results) commercialUrls.add(getDedupeKey(result.url));
         return commercialUrls;
     }
 
-    function pushGoogleMarginaliaPair(seen: Set<string>, allResults: MergedItem[]) {
-        const googleKeys = new Set<string>();
-        for (const result of googleState.results) {
-            googleKeys.add(getDedupeKey(result.url));
+    function pushExaMarginaliaPair(seen: Set<string>, allResults: MergedItem[]) {
+        const exaKeys = new Set<string>();
+        for (const result of exaState.results) {
+            exaKeys.add(getDedupeKey(result.url));
         }
-        const maxLen = Math.max(googleState.results.length, marginaliaState.results.length);
+        const maxLen = Math.max(exaState.results.length, marginaliaState.results.length);
         for (let i = 0; i < maxLen; i++) {
-            const googleItem = googleState.results[i];
-            if (googleItem !== undefined) maybePushMerged('commercial', googleItem, seen, allResults);
+            const exaItem = exaState.results[i];
+            if (exaItem !== undefined) maybePushMerged('commercial', exaItem, seen, allResults);
             const margItem = marginaliaState.results[i];
             if (margItem === undefined) continue;
-            if (googleKeys.has(getDedupeKey(margItem.url))) continue;
+            if (exaKeys.has(getDedupeKey(margItem.url))) continue;
             maybePushMerged('noncommercial', margItem, seen, allResults);
         }
     }
 
-    function maybePushMerged(type: 'commercial' | 'noncommercial', result: SearchResult, seen: Set<string>, allResults: MergedItem[]) {
+    function maybePushMerged(
+        type: 'commercial' | 'noncommercial',
+        result: SearchResult,
+        seen: Set<string>,
+        allResults: MergedItem[]
+    ) {
         const key = getDedupeKey(result.url);
         if (seen.has(key)) return;
         seen.add(key);
         allResults.push({ type, result, urlKey: key });
     }
 
-    function getState(source: 'brave' | 'google' | 'tavily' | 'marginalia' | 'wiby') {
+    function getState(source: FetchSource): SourceState {
+        if (source === 'exa') return exaState;
         if (source === 'brave') return braveState;
-        if (source === 'google') return googleState;
-        if (source === 'tavily') return tavilyState;
         if (source === 'wiby') return wibyState;
         return marginaliaState;
     }
@@ -635,38 +539,17 @@ export function createSearchResultsComponent(elements: SearchResultsElements, de
         reset,
         initInfiniteScroll,
         startSearch,
-        fetchGoogle,
-        fetchTavily,
         forceRenderMergedIfNeeded,
         getCurrentQuery,
     };
 }
 
-function isPermanentGoogleApiError(message: string): boolean {
-    if (!message || typeof message !== 'string') return false;
-    const m = message.toLowerCase();
-    if (m.includes('does not have the access to custom search')) return true;
-    if (m.includes('custom search json api')) return true;
-    if (m.includes('quota exceeded') || m.includes('daily limit')) return true;
-    if (m.includes('billing') && m.includes('enable')) return true;
-    return false;
+function emptySourceState(): SourceState {
+    return { page: 1, hasMore: true, loading: false, results: [], error: null };
 }
 
-function shouldOpenGoogleSettings(message: string): boolean {
-    return isAuthLikeApiError(message) && !isPermanentGoogleApiError(message);
-}
-
-function isAuthLikeApiError(message: string): boolean {
-    if (!message || typeof message !== 'string') return false;
-    const m = message.toLowerCase();
-    if (m.includes('401') || m.includes('403')) return true;
-    if (m.includes('unauthorized') || m.includes('forbidden')) return true;
-    if (m.includes('not configured')) return true;
-    if (m.includes('invalid') && (m.includes('key') || m.includes('token') || m.includes('credential'))) return true;
-    if (m.includes('token exchange failed')) return true;
-    if (m.includes('api key')) return true;
-    if (m.includes('authentication')) return true;
-    return false;
+function createPage1Settled(): Record<Page1Source, boolean> {
+    return { exa: false, rest: false };
 }
 
 function interleaveArrays(...arrays: SearchResult[][]): SearchResult[] {
@@ -756,16 +639,10 @@ function sanitizeSnippet(html: string) {
 
 function getResultEngine(result: SearchResult, dataSource: string): string {
     const s = result.source;
-    if (s === 'google' || s === 'brave' || s === 'tavily' || s === 'marginalia' || s === 'wiby') return s;
-    if (
-        dataSource === 'google' ||
-        dataSource === 'brave' ||
-        dataSource === 'tavily' ||
-        dataSource === 'marginalia' ||
-        dataSource === 'wiby'
-    )
+    if (s === 'exa' || s === 'brave' || s === 'marginalia' || s === 'wiby') return s;
+    if (dataSource === 'exa' || dataSource === 'brave' || dataSource === 'marginalia' || dataSource === 'wiby')
         return dataSource;
-    return 'brave';
+    return 'exa';
 }
 
 function renderStandardResultArticle(
@@ -880,16 +757,6 @@ function updateCount(element: HTMLElement, count: number, hasMore: boolean) {
     element.textContent = hasMore ? `${count}+ results` : `${count} results`;
 }
 
-function createPage1Settled(deps: SearchDeps): Record<Page1Source, boolean> {
-    return {
-        brave: false,
-        google: !deps.hasGoogleSearchConfigured(),
-        tavily: !deps.hasTavilySearchConfigured(),
-        marginalia: false,
-        wiby: false,
-    };
-}
-
 function parseSearchResult(value: unknown): SearchResult | null {
     const record = asRecord(value);
     if (!record) return null;
@@ -920,14 +787,10 @@ function parseSourcePayload(value: unknown): SourcePayload | undefined {
     };
     const error = readString(value, 'error');
     if (error !== undefined) payload.error = error;
-    const correctedQuery = readString(value, 'correctedQuery');
-    if (correctedQuery !== undefined) payload.correctedQuery = correctedQuery;
-    const htmlCorrectedQuery = readString(value, 'htmlCorrectedQuery');
-    if (htmlCorrectedQuery !== undefined) payload.htmlCorrectedQuery = htmlCorrectedQuery;
     return payload;
 }
 
-const SEARCH_API_KEYS: Array<keyof SearchApiResponse> = ['brave', 'google', 'tavily', 'marginalia', 'wiby'];
+const SEARCH_API_KEYS: Array<keyof SearchApiResponse> = ['exa', 'brave', 'marginalia', 'wiby'];
 
 function parseSearchApiResponse(value: unknown): SearchApiResponse {
     if (!isRecord(value)) return {};

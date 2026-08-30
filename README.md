@@ -4,16 +4,15 @@ A modern, privacy-focused search engine that aggregates results from multiple so
 
 ## Features
 
-- **Multi-Source Search**: Combines results from Brave Search, Google Custom Search, Tavily, and Marginalia Search
+- **Multi-Source Search**: Exa first, then Brave, Marginalia, and Wiby
 - **Dual Column Layout**: Desktop view shows commercial and non-commercial results side-by-side
 - **Responsive Design**: Merged interleaved view on mobile devices
-- **Image Search**: Integrated image search with slider and preview functionality
+- **Image Search**: Brave image search with slider and preview
 - **Knowledge Panel**: Wikipedia infobox with entity information and external links
 - **DDG Bang Support**: DuckDuckGo-style bang syntax (e.g., `!g`, `!yt`) redirects to unduck.link
 - **AI Answer**: Groq-powered streaming answers (optional API key)
 - **Infinite Scroll**: Automatic pagination for seamless browsing
 - **Dark Theme**: Modern, minimal dark interface
-- **Fast Performance**: Search and AI requests run in the browser bundle with optional Cache Storage for repeat queries
 
 ## Tech Stack
 
@@ -21,9 +20,8 @@ A modern, privacy-focused search engine that aggregates results from multiple so
 - **Hosting**: [Vercel](https://vercel.com/) — static files plus Edge routes under `api/` (`vercel.json` for build and headers)
 - **Tests**: Vitest + jsdom (`npm test`)
 - **APIs**:
+  - [Exa Search API](https://exa.ai/docs/reference/search) (`type: auto`)
   - [Brave Search API](https://brave.com/search/api/)
-  - [Google Custom Search API](https://developers.google.com/custom-search)
-  - [Tavily Search API](https://docs.tavily.com/) (optional; browser localStorage key)
   - [Marginalia Search API](https://about.marginalia-search.com/article/api/) (`api2.marginalia-search.com`)
   - [Wikipedia API](https://www.mediawiki.org/wiki/API:Main_page)
 
@@ -32,10 +30,8 @@ A modern, privacy-focused search engine that aggregates results from multiple so
 ### Prerequisites
 
 - Node.js 22+ (npm for install/build/test)
+- Exa API key ([dashboard.exa.ai](https://dashboard.exa.ai))
 - Brave Search API key ([Get one here](https://brave.com/search/api/))
-- Google Custom Search Engine ID and Service Account (optional, for Google results)
-  - Create a [Custom Search Engine](https://programmablesearchengine.google.com/)
-  - Create a [Service Account](https://console.cloud.google.com/iam-admin/serviceaccounts) with Custom Search API enabled
 
 ### Installation
 
@@ -59,14 +55,6 @@ This writes `early-fetch-entry.js`, `script.js`, and `style.css` under `public/`
    - Import the repo in the Vercel dashboard (or use `vercel link` / `vercel deploy`)
    - Set environment variables (see below)
 
-### API keys (browser)
-
-Google Custom Search credentials (`cx`, service account JSON) and an optional **Tavily API key** are stored in **localStorage** via **API configuration** in the app—not as Vercel secrets. Tavily runs in the browser (direct to Tavily, like Google CSE) and merges into the commercial results column.
-
-Optional keys you can also store in the browser: `braveApiKey`, `groqApiKey` (see `src/api-keys.ts`). Production setups usually rely on **server-side** env vars for Brave, Marginalia, and Groq so keys stay off the client.
-
-**Security note:** Treat browser-stored credentials as a personal or trusted-user setup, not a hidden server-side secret store.
-
 ## Project Structure
 
 ```
@@ -76,7 +64,7 @@ Optional keys you can also store in the browser: `braveApiKey`, `groqApiKey` (se
 ├── api/
 │   ├── search.ts           # Vercel Edge — GET /api/search
 │   ├── ai.ts               # Vercel Edge — POST /api/ai
-│   └── lib/                # Shared Edge handler logic
+│   └── lib/                # Shared Edge handler logic (see top-level lib/)
 ├── src/                    # Client TypeScript + style.css
 ├── scripts/
 │   └── build.ts            # Vite IIFE builds + asset sync → public/
@@ -93,15 +81,12 @@ Set these in **Project → Settings → Environment Variables** so `/api/search`
 
 | Variable | Purpose |
 | -------- | ------- |
+| `EXA_API_KEY` | Exa web search (first request) |
 | `BRAVE_API_KEY` | Brave web + image search |
 | `MARGINALIA_API_KEY` | [Marginalia Search API v2](https://about.marginalia-search.com/article/api/) (`API-Key` header). If unset, the handler falls back to the sample key `public` (shared rate limit). |
 | `GROQ_API_KEY` | Optional streaming AI answers |
 
-`vercel.json` configures:
-
-- Install/build commands and output directory
-- Security headers (X-Frame-Options, etc.)
-- Cache headers for static assets
+`vercel.json` configures install/build commands, output directory, security headers, and cache headers for static assets.
 
 ## Usage
 
@@ -117,8 +102,10 @@ Set these in **Project → Settings → Environment Variables** so `/api/search`
 
 ### Result Sources
 
-- **Commercial**: Results from Google, Brave Search, and optional Tavily (localStorage API key)
-- **Non-commercial**: Results from Marginalia Search (indie web, personal sites, blogs)
+- **Commercial**: Exa first (page 1), then Brave from the second request
+- **Non-commercial**: Marginalia and Wiby from the second request
+
+Fetch order: `/api/search?source=exa`, then one unscoped `/api/search` for Brave + Marginalia + Wiby. Images and infobox start after Exa settles.
 
 ## Development
 
@@ -137,8 +124,8 @@ Use `npm run typecheck` for TypeScript-only checks. Use `npm run watch` to rebui
 
 ### Code Structure
 
-- **UI** (`src/script.ts` → `public/script.js`): DOM, search state, infinite scroll, image previews, API settings
-- **Search + AI** (`api/search.ts`, `api/ai.ts`, `api/lib/search-route.ts`): Vercel Edge handlers for same-origin `/api` paths
+- **UI** (`src/script.ts` → `public/script.js`): DOM, search state, infinite scroll, image previews
+- **Search + AI** (`api/search.ts`, `api/ai.ts`, `lib/search-route.ts`): Vercel Edge handlers for same-origin `/api` paths
 - **Styles** (`src/style.css` → `public/style.css`)
 
 ## API Endpoints (in-bundle)
@@ -151,13 +138,13 @@ The app issues `fetch()` calls to same-origin paths handled by Vercel Edge:
 
 - `q` (required) - Search query
 - `page` (optional) - Page number (default: 1)
-- `source` (optional) - Filter by source: `brave`, `google`, `marginalia`, `images`, `infobox`
-- `imageSource` (optional) - For image search: `google`, `brave`, or both
+- `source` (optional) - Filter by source: `exa`, `brave`, `marginalia`, `wiby`, `images`, `infobox` (omit for Brave + Marginalia + Wiby together)
+- `imageSource` (optional) - For image search: `brave` (default)
 
 **Example:**
 
 ```
-GET /api/search?q=javascript&page=1&source=brave
+GET /api/search?q=javascript&page=1&source=exa
 ```
 
 ## Browser Support
@@ -169,8 +156,8 @@ GET /api/search?q=javascript&page=1&source=brave
 
 - No tracking or analytics
 - No cookies
-- Search queries are sent from the browser to third-party search APIs
-- Optional response caching (Cache Storage for repeat GET `/api/search` queries; configurable TTL in code)
+- Search queries are sent from the browser to the Edge handler, which calls third-party search APIs
+- Optional response caching (Cache Storage / CDN headers for repeat queries)
 
 ## Third-Party Services
 
@@ -178,22 +165,15 @@ GET /api/search?q=javascript&page=1&source=brave
 
 The Edge handler calls [`api2.marginalia-search.com`](https://about.marginalia-search.com/article/api/) with the `API-Key` header (from `MARGINALIA_API_KEY`, or the documented sample key `public` if unset). Response data is licensed [CC-BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) per Marginalia.
 
-- **Set `MARGINALIA_API_KEY`**: Dedicated rate limit vs. the overloaded `public` key
-- **Respect rate limits**: Use caching where appropriate
-- **Attribution**: Marginalia results are labeled in the UI
-
 ### unduck.link
 
-This project redirects DDG bang queries to [unduck.link](https://unduck.link), which is a public service for handling DuckDuckGo-style bang syntax. This is a client-side redirect (users are sent directly to unduck.link), so no API calls are made from your server.
+This project redirects DDG bang queries to [unduck.link](https://unduck.link). This is a client-side redirect, so no API calls are made from your server.
 
 ## Legal & Ethical Considerations
 
-- **Attribution**: All search sources are properly attributed in the UI
-- **Terms of Service**: Ensure you comply with:
-  - Brave Search API terms
-  - Google Custom Search API terms
-  - Marginalia Search usage (check their website for any terms)
-- **Rate Limiting**: Implement appropriate caching and rate limiting to avoid overwhelming third-party services
+- **Attribution**: All search sources are labeled in the UI
+- **Terms of Service**: Comply with Exa, Brave, and Marginalia terms
+- **Rate Limiting**: Use caching where appropriate
 
 ## License
 
@@ -201,8 +181,8 @@ This project is open source. Feel free to use, modify, and distribute as needed.
 
 ## Acknowledgments
 
+- [Exa](https://exa.ai/) - Search API
 - [Brave Search](https://brave.com/search/) - Search API
-- [Google Custom Search](https://developers.google.com/custom-search) - Search API
 - [Marginalia Search](https://search.marginalia.nu/) - Non-commercial search
 - [Wikipedia](https://www.wikipedia.org/) - Knowledge panel data
 - [Vercel](https://vercel.com/) - Hosting

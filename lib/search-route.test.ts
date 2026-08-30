@@ -20,6 +20,7 @@ describe('aggregateEdgeRequest', () => {
         delete process.env["BRAVE_API_KEY"];
         delete process.env["GROQ_API_KEY"];
         delete process.env["MARGINALIA_API_KEY"];
+        delete process.env["EXA_API_KEY"];
     });
 
     afterEach(() => {
@@ -395,14 +396,46 @@ describe('aggregateEdgeRequest', () => {
         });
     });
 
-    it('source=images without imageSource → 400 (browser-handled)', async () => {
+    it('source=images returns Brave images (mocked)', async () => {
+        process.env["BRAVE_API_KEY"] = 'brave-test';
+        const fetchMock = vi.fn().mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    results: [
+                        {
+                            title: 'Cat',
+                            url: 'https://example.com/page',
+                            thumbnail: { src: 'https://example.com/thumb.jpg' },
+                            properties: {
+                                url: 'https://example.com/full.jpg',
+                                width: 200,
+                                height: 150,
+                            },
+                        },
+                    ],
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+        );
+        vi.stubGlobal('fetch', fetchMock);
+
         const res = await aggregateEdgeRequest(
             jsonRequest('https://example.com/api/search?q=cats&source=images')
         );
-        expect(res.status).toBe(400);
-        await expect(readJson(res)).resolves.toEqual({
-            error: 'Google and combined image search are handled in the browser',
-        });
+        expect(res.status).toBe(200);
+        const body = await readJson(res);
+        expect(body.hasMore).toBe(true);
+        expect(body.images).toEqual([
+            {
+                thumbnail: 'https://example.com/thumb.jpg',
+                full: 'https://example.com/full.jpg',
+                title: 'Cat',
+                sourceUrl: 'https://example.com/page',
+                width: 200,
+                height: 150,
+                source: 'brave',
+            },
+        ]);
     });
 
     it('source=images&imageSource=brave returns images with mocked Brave', async () => {
@@ -455,6 +488,81 @@ describe('aggregateEdgeRequest', () => {
                 }),
             })
         );
+    });
+
+    it('source=exa returns mapped results with mocked Exa', async () => {
+        process.env["EXA_API_KEY"] = 'exa-test';
+        const fetchMock = vi.fn().mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    results: [
+                        {
+                            title: 'Exa Cat',
+                            url: 'https://exa.example/cat',
+                            highlights: ['A soft mammal'],
+                        },
+                    ],
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+        );
+        vi.stubGlobal('fetch', fetchMock);
+
+        const res = await aggregateEdgeRequest(
+            jsonRequest('https://example.com/api/search?q=cats&source=exa')
+        );
+        expect(res.status).toBe(200);
+        const body = await readJson(res);
+        expect(body.exa).toEqual({
+            results: [
+                {
+                    title: 'Exa Cat',
+                    url: 'https://exa.example/cat',
+                    displayUrl: 'exa.example',
+                    snippet: 'A soft mammal',
+                    source: 'exa',
+                },
+            ],
+            hasMore: false,
+            totalResults: '1',
+        });
+        expect(fetchMock).toHaveBeenCalledWith(
+            'https://api.exa.ai/search',
+            expect.objectContaining({
+                method: 'POST',
+                headers: expect.objectContaining({
+                    Authorization: 'Bearer exa-test',
+                }),
+            })
+        );
+        const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+        const rawBody = init.body;
+        expect(typeof rawBody).toBe('string');
+        expect(JSON.parse(rawBody as string)).toEqual({
+            query: 'cats',
+            type: 'auto',
+            numResults: 10,
+            contents: { highlights: true },
+        });
+    });
+
+    it('source=exa with missing key returns error payload', async () => {
+        const fetchMock = vi.fn();
+        vi.stubGlobal('fetch', fetchMock);
+
+        const res = await aggregateEdgeRequest(
+            jsonRequest('https://example.com/api/search?q=cats&source=exa')
+        );
+        expect(res.status).toBe(200);
+        await expect(readJson(res)).resolves.toEqual({
+            page: 1,
+            exa: {
+                error: 'Exa API key not configured',
+                results: [],
+                hasMore: false,
+            },
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
     });
 });
 

@@ -1,4 +1,3 @@
-import { apiSettings, hasGoogleSearchConfigured, hasTavilySearchConfigured } from './api-keys';
 import { resolveQueryForBangHandling, redirectForBang } from './query-bangs';
 import { searchApiFetch as apiFetch } from './search-fetch';
 import type { EarlyFetchKey } from './types';
@@ -28,17 +27,7 @@ function shouldAutoOpenAIForQuery(query: string): boolean {
 function maybeClearEarlyFetch(): void {
     const early = window.__earlyFetch;
     if (!early) return;
-    if (
-        early.brave ||
-        early.google ||
-        early.tavily ||
-        early.marginalia ||
-        early.wiby ||
-        early.images ||
-        early.infobox ||
-        early.utility
-    )
-        return;
+    if (early.exa || early.images || early.infobox || early.utility) return;
     delete window.__earlyFetch;
 }
 
@@ -59,8 +48,6 @@ async function takeEarlyFetch(key: EarlyFetchKey, query: string): Promise<Respon
 
 const searchForm = byIdOf('search-form', HTMLFormElement);
 const searchInput = byIdOf('search-input', HTMLInputElement);
-const spellBanner = byId('spell-banner');
-let bypassGoogleCorrectionForQuery: string | null = null;
 
 const searchResults = createSearchResultsComponent(
     {
@@ -74,10 +61,6 @@ const searchResults = createSearchResultsComponent(
         apiFetch,
         takeEarlyFetch: (key, query) => takeEarlyFetch(key, query),
         isMergedView: () => window.innerWidth <= 900,
-        hasGoogleSearchConfigured,
-        hasTavilySearchConfigured,
-        openApiSettingsDialog: apiSettings.openApiSettingsDialog,
-        onGoogleCorrection: handleGoogleCorrection,
     }
 );
 
@@ -105,7 +88,7 @@ const images = createImagesComponent(
         previewNext: byIdOf('preview-next', HTMLButtonElement),
         previewCounter: byId('preview-counter'),
     },
-    { apiFetch, takeEarlyFetch: (k, q) => takeEarlyFetch(k, q), escapeHtml }
+    { apiFetch, escapeHtml }
 );
 
 const infobox = createInfoboxComponent(
@@ -164,13 +147,13 @@ function setLoadSearchVisible(visible: boolean): void {
 
 function runWebSearch(query: string): void {
     setSearchChromeVisible(true);
-    searchResults.startSearch(query);
     images.reset();
     infobox.reset();
-    if (hasGoogleSearchConfigured()) searchResults.fetchGoogle(query);
-    if (hasTavilySearchConfigured()) searchResults.fetchTavily(query);
-    void infobox.fetchInfobox(query);
-    void images.fetchImages(query, 1);
+    void searchResults.startSearch(query).then((ok) => {
+        if (!ok) return;
+        void infobox.fetchInfobox(query);
+        void images.fetchImages(query, 1);
+    });
 }
 
 function performSearch(query: string) {
@@ -209,48 +192,6 @@ function loadGatedSearch(): void {
     runWebSearch(query);
 }
 
-function renderSpellBanner(original: string, corrected: string | null) {
-    if (!corrected || corrected === original) {
-        spellBanner.hidden = true;
-        spellBanner.textContent = '';
-        return;
-    }
-    spellBanner.hidden = false;
-    spellBanner.innerHTML = '';
-
-    const showing = document.createElement('div');
-    showing.className = 'spell-banner-line spell-banner-showing';
-    showing.append('Showing results for ');
-    const correctedStrong = document.createElement('strong');
-    correctedStrong.textContent = corrected;
-    showing.appendChild(correctedStrong);
-
-    const instead = document.createElement('div');
-    instead.className = 'spell-banner-line spell-banner-instead';
-    instead.append('Search instead for ');
-    const originalLink = document.createElement('a');
-    originalLink.href = '#';
-    originalLink.className = 'spell-banner-revert';
-    originalLink.dataset['searchInstead'] = original;
-    originalLink.textContent = original;
-    instead.appendChild(originalLink);
-
-    spellBanner.append(showing, instead);
-}
-
-function handleGoogleCorrection(query: string, correctedQuery: string) {
-    if (!correctedQuery || correctedQuery === query) return;
-    if (bypassGoogleCorrectionForQuery === query) {
-        bypassGoogleCorrectionForQuery = null;
-        return;
-    }
-
-    renderSpellBanner(query, correctedQuery);
-    if (searchResults.getCurrentQuery() === correctedQuery) return;
-    scrollToPageTop();
-    performSearch(correctedQuery);
-}
-
 function restoreSearchState(options?: { scrollToTop?: boolean }) {
     const query = new URLSearchParams(window.location.search).get('q');
     const setInputValue = (value: string, focus: boolean) => {
@@ -281,7 +222,6 @@ function restoreSearchState(options?: { scrollToTop?: boolean }) {
         if (!q.trim()) {
             setInputValue('', true);
             document.title = 'Search';
-            renderSpellBanner('', null);
             searchResults.reset();
             images.reset();
             infobox.reset();
@@ -293,7 +233,6 @@ function restoreSearchState(options?: { scrollToTop?: boolean }) {
             return;
         }
         setInputValue(q, false);
-        renderSpellBanner('', null);
         document.title = `${q} - Search`;
         if (!searchResults.getCurrentQuery() || searchResults.getCurrentQuery() !== q) {
             if (options?.scrollToTop) scrollToPageTop();
@@ -302,7 +241,6 @@ function restoreSearchState(options?: { scrollToTop?: boolean }) {
     } else {
         setInputValue('', true);
         document.title = 'Search';
-        renderSpellBanner('', null);
         searchResults.reset();
         images.reset();
         infobox.reset();
@@ -315,8 +253,6 @@ function restoreSearchState(options?: { scrollToTop?: boolean }) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    apiSettings.setupApiSettingsPanel();
-    apiSettings.maybeNotifyMissingCommercialKeys();
     searchResults.initInfiniteScroll();
     ai.setupEvents(() => searchInput.value);
     images.setupEvents(() => searchResults.getCurrentQuery());
@@ -337,25 +273,6 @@ document.addEventListener('keydown', (e) => {
         e.preventDefault();
         searchInput.focus();
     }
-});
-
-spellBanner.addEventListener('click', (e) => {
-    const target = e.target;
-    if (!(target instanceof Element)) return;
-    const link = target.closest('[data-search-instead]');
-    if (!(link instanceof HTMLAnchorElement)) return;
-
-    e.preventDefault();
-    const query = link.dataset['searchInstead'];
-    if (!query) return;
-
-    bypassGoogleCorrectionForQuery = query;
-    searchInput.value = query;
-    renderSpellBanner('', null);
-    const url = new URL(window.location.href);
-    url.searchParams.set('q', query);
-    window.history.pushState({}, '', url);
-    restoreSearchState({ scrollToTop: true });
 });
 
 searchForm.addEventListener('submit', (e) => {
