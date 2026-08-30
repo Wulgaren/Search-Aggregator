@@ -2,13 +2,13 @@
 
 Environment: Vitest + jsdom. Run: `npm test`.
 
-Colocate as `*.test.ts` next to sources (`src/…`, `api/…`). Prefer testing exported functions/factories; mock `fetch`, timers, and deps interfaces. Do not load `src/script.ts` as a suite entry (side-effect boot). Do not change production APIs unless a tiny export is required for testability—prefer dependency injection already on factories.
+Colocate as `*.test.ts` next to sources (`src/…`, `lib/…`). Prefer testing exported functions/factories; mock `fetch`, timers, and deps interfaces. Do not load `src/script.ts` as a suite entry (side-effect boot). Do not change production APIs unless a tiny export is required for testability—prefer dependency injection already on factories.
 
 ## Workstreams (subagent chunks)
 
-### A — Query bangs + API keys
-- Files: `src/query-bangs.ts`, `src/api-keys.ts`
-- Cases: detectBang; strip `!g`; resolve redirect vs search; `__DISABLE_GOOGLE_BANG__` paths; localStorage get/set/clear for keys; invalid JSON handling
+### A — Query bangs
+- Files: `src/query-bangs.ts`
+- Cases: detectBang; strip `!g`; resolve redirect vs search; `__DISABLE_GOOGLE_BANG__` paths
 
 ### B — Images slider states
 - File: `src/images.ts`
@@ -24,18 +24,17 @@ Colocate as `*.test.ts` next to sources (`src/…`, `api/…`). Prefer testing e
 
 ### E — Search results / merge / skeletons
 - File: `src/search-results.ts`
-- Cases: startSearch shows skeletons; error/empty states; commercial vs noncommercial render; merged mobile path if testable; infinite-scroll page bump mocked via deps; google correction callback
+- Cases: startSearch shows skeletons; Exa first then rest request; error/empty states; commercial vs noncommercial render; merged mobile path; Exa/Marginalia braid
 
-### F — Client fetch / Google browser / early fetch
-- Files: `src/search-fetch.ts`, `src/google-search.ts`, `src/early-client-fetch.ts`
-- Cases: cache hit/miss/expiry if present; apiFetch behavior; google CSE URL/params with mocked token; early-fetch bootstrap registers promises without throwing
+### F — Client fetch / early fetch
+- Files: `src/search-fetch.ts`, `src/early-client-fetch.ts`
+- Cases: apiFetch to edge; early-fetch bootstraps Exa only (or utility)
 
 ### G — Edge API libs
-- Files: `api/lib/search-route.ts`, `api/lib/google-search.ts` (+ thin tests around `api/search.ts` / `api/ai.ts` handlers if exportable)
-- Cases: missing `q` → 400; source routing; google token/cache helpers with mocked `fetch`/`env`; graceful empty when Google unset; AI handler rejects bad body (mock Groq)
+- Files: `lib/search-route.ts` (+ thin tests around `api/search.ts` / `api/ai.ts` handlers)
+- Cases: missing `q` → 400; source=exa; unscoped brave/marginalia/wiby; images; AI handler rejects bad body (mock Groq)
 
 ## Conventions
 - `describe`/`it` from `vitest`; assert with `expect`
 - Shared DOM fixtures in test file or tiny helper—no new prod modules unless needed
-- Keep tests deterministic: fake timers for delayed Brave images (2s)
-- After each stream: `npm test` green for that folder
+- Keep tests deterministic

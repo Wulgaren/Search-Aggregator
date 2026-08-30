@@ -1,14 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ImageDeps, ImageElements, ImageItem } from './types';
-
-vi.mock('./api-keys', () => ({
-    hasGoogleSearchConfigured: vi.fn(() => false),
-}));
-
-import { hasGoogleSearchConfigured } from './api-keys';
 import { createImagesComponent } from './images';
-
-const hasGoogle = vi.mocked(hasGoogleSearchConfigured);
 
 function jsonResponse(body: unknown, ok = true, status = ok ? 200 : 500): Response {
     return {
@@ -60,7 +52,6 @@ function buildElements(): ImageElements {
 function buildDeps(overrides: Partial<ImageDeps> = {}): ImageDeps {
     return {
         apiFetch: vi.fn(async () => jsonResponse({ images: [] })),
-        takeEarlyFetch: vi.fn(async () => null),
         escapeHtml: (text: string) =>
             String(text)
                 .replace(/&/g, '&amp;')
@@ -86,14 +77,11 @@ describe('createImagesComponent', () => {
     let deps: ImageDeps;
 
     beforeEach(() => {
-        vi.useRealTimers();
-        hasGoogle.mockReturnValue(false);
         elements = buildElements();
         deps = buildDeps();
     });
 
     afterEach(() => {
-        vi.useRealTimers();
         vi.clearAllMocks();
         document.body.innerHTML = '';
     });
@@ -151,23 +139,18 @@ describe('createImagesComponent', () => {
     });
 
     it('dedupes by normalized full URL (protocol + trailing slash)', async () => {
-        hasGoogle.mockReturnValue(true);
-        deps.takeEarlyFetch = vi.fn(async () =>
+        deps.apiFetch = vi.fn(async () =>
             jsonResponse({
                 images: [
-                    img({ full: 'https://cdn.example/same.jpg/', title: 'Google' }),
+                    img({ full: 'https://cdn.example/same.jpg/', title: 'A' }),
                     img({ full: 'http://cdn.example/same.jpg', title: 'Dup' }),
                     img({ full: 'https://cdn.example/other.jpg', title: 'Other' }),
                 ],
             })
         );
-        deps.apiFetch = vi.fn(async () => jsonResponse({ images: [] }));
 
-        vi.useFakeTimers();
         const images = createImagesComponent(elements, deps);
-        const done = images.fetchImages('cats');
-        await vi.runAllTimersAsync();
-        await done;
+        await images.fetchImages('cats');
 
         expect(elements.sliderTrack.querySelectorAll('.slider-image')).toHaveLength(2);
     });
@@ -224,45 +207,6 @@ describe('createImagesComponent', () => {
         expect(elements.sliderTrack.querySelector('.image-slider-status--error')).toBeNull();
     });
 
-    it('ignores stale delayed Brave when newer requestId wins', async () => {
-        hasGoogle.mockReturnValue(true);
-        deps.takeEarlyFetch = vi.fn(async () =>
-            jsonResponse({
-                images: [img({ full: 'https://cdn.example/g.jpg', title: 'G', thumbnail: 'https://cdn.example/g-t.jpg' })],
-            })
-        );
-        const bravePending = deferred<Response>();
-        deps.apiFetch = vi.fn(() => bravePending.promise);
-
-        vi.useFakeTimers();
-        const images = createImagesComponent(elements, deps);
-        await images.fetchImages('old');
-        expect(elements.sliderTrack.querySelectorAll('.slider-image')).toHaveLength(1);
-
-        // New page-1 search bumps requestId; old 2s Brave must not append.
-        hasGoogle.mockReturnValue(false);
-        deps.apiFetch = vi.fn(async () =>
-            jsonResponse({
-                images: [img({ full: 'https://cdn.example/new.jpg', title: 'New', thumbnail: 'https://cdn.example/new-t.jpg' })],
-            })
-        );
-        await images.fetchImages('new');
-        expect((elements.sliderTrack.querySelector('.slider-image') as HTMLImageElement).alt).toBe('New');
-
-        await vi.advanceTimersByTimeAsync(2000);
-        bravePending.resolve(
-            jsonResponse({
-                images: [img({ full: 'https://cdn.example/stale-brave.jpg', title: 'Stale' })],
-            })
-        );
-        await Promise.resolve();
-        await Promise.resolve();
-
-        const thumbs = elements.sliderTrack.querySelectorAll('.slider-image');
-        expect(thumbs).toHaveLength(1);
-        expect((thumbs[0] as HTMLImageElement).alt).toBe('New');
-    });
-
     it('reset() hides image section', async () => {
         deps.apiFetch = vi.fn(async () =>
             jsonResponse({ images: [img({ full: 'https://cdn.example/a.jpg' })] })
@@ -280,13 +224,12 @@ describe('createImagesComponent', () => {
     it('appends page-2 images without replacing page-1 thumbs', async () => {
         let pageCalls = 0;
         deps.apiFetch = vi.fn(async (path: string) => {
+            pageCalls += 1;
             if (path.includes('page=1') || path.includes('imageSource=brave')) {
-                pageCalls += 1;
                 return jsonResponse({
                     images: [img({ full: 'https://cdn.example/p1.jpg', title: 'P1', thumbnail: 'https://cdn.example/p1-t.jpg' })],
                 });
             }
-            pageCalls += 1;
             return jsonResponse({
                 images: [img({ full: 'https://cdn.example/p2.jpg', title: 'P2', thumbnail: 'https://cdn.example/p2-t.jpg' })],
                 hasMore: false,
@@ -297,7 +240,6 @@ describe('createImagesComponent', () => {
         await images.fetchImages('cats', 1);
         expect(elements.sliderTrack.querySelectorAll('.slider-image')).toHaveLength(1);
 
-        // trigger scroll pagination path via public fetchImages page 2
         await images.fetchImages('cats', 2);
 
         const thumbs = elements.sliderTrack.querySelectorAll('.slider-image');
@@ -305,51 +247,5 @@ describe('createImagesComponent', () => {
         expect((thumbs[0] as HTMLImageElement).alt).toBe('P1');
         expect((thumbs[1] as HTMLImageElement).alt).toBe('P2');
         expect(pageCalls).toBeGreaterThanOrEqual(2);
-    });
-
-    it('schedules delayed Brave merge after Google success (fake timers)', async () => {
-        hasGoogle.mockReturnValue(true);
-        deps.takeEarlyFetch = vi.fn(async () =>
-            jsonResponse({
-                images: [img({ full: 'https://cdn.example/g.jpg', title: 'G', thumbnail: 'https://cdn.example/g-t.jpg' })],
-            })
-        );
-        deps.apiFetch = vi.fn(async () =>
-            jsonResponse({
-                images: [img({ full: 'https://cdn.example/b.jpg', title: 'B', thumbnail: 'https://cdn.example/b-t.jpg' })],
-            })
-        );
-
-        vi.useFakeTimers();
-        const images = createImagesComponent(elements, deps);
-        const done = images.fetchImages('cats');
-        await Promise.resolve();
-        await Promise.resolve();
-        await done;
-
-        expect(elements.sliderTrack.querySelectorAll('.slider-image')).toHaveLength(1);
-        expect(deps.apiFetch).not.toHaveBeenCalled();
-
-        await vi.advanceTimersByTimeAsync(2000);
-        await Promise.resolve();
-        await Promise.resolve();
-
-        expect(deps.apiFetch).toHaveBeenCalledWith(
-            expect.stringContaining('imageSource=brave'),
-            expect.objectContaining({ signal: expect.any(AbortSignal) })
-        );
-        expect(elements.sliderTrack.querySelectorAll('.slider-image')).toHaveLength(2);
-    });
-
-    it('shows empty when Google configured but both sources return empty ok', async () => {
-        hasGoogle.mockReturnValue(true);
-        deps.takeEarlyFetch = vi.fn(async () => jsonResponse({ images: [] }));
-        deps.apiFetch = vi.fn(async () => jsonResponse({ images: [] }));
-
-        const images = createImagesComponent(elements, deps);
-        await images.fetchImages('cats');
-
-        expect(elements.sliderTrack.textContent).toContain('No images');
-        expect(elements.imageSection.style.display).toBe('block');
     });
 });

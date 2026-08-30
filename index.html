@@ -7,19 +7,17 @@
     <title>Search</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
 
-    <link rel="preload" href="style.css?v=00bd8afe" as="style" />
-    <link rel="stylesheet" href="style.css?v=00bd8afe" />
+    <link rel="preload" href="style.css?v=087cac18" as="style" />
+    <link rel="stylesheet" href="style.css?v=087cac18" />
 
     <!-- IIFE: runs during parse (before deferred script.js) to start ?q= fetches early -->
-    <script src="early-fetch-entry.js?v=82ae16d7"></script>
-    <script defer src="script.js?v=6005b938"></script>
+    <script src="early-fetch-entry.js?v=e5c4a105"></script>
+    <script defer src="script.js?v=2abb6f2c"></script>
   </head>
   <body>
     <div class="container">
       <header class="header">
-        <div class="header-side">
-          <div class="spell-banner" id="spell-banner" hidden></div>
-        </div>
+        <div class="header-side"></div>
         <div class="search-row">
           <form class="search-form" id="search-form">
             <input
@@ -54,57 +52,6 @@
         </div>
         <div class="header-side header-side-end" aria-hidden="true"></div>
       </header>
-
-      <dialog class="api-settings-dialog" id="api-settings-dialog">
-        <div class="api-settings-inner">
-          <h2 class="api-settings-title">API configuration</h2>
-          <p class="api-settings-context" id="api-settings-context" hidden></p>
-          <p class="api-settings-hint">
-            Values are stored in <code>localStorage</code>. Paste a Tavily API key for extra commercial results (browser → Tavily, no Edge hop). On Vercel, set <code>BRAVE_API_KEY</code>, <code>MARGINALIA_API_KEY</code>, and <code>GROQ_API_KEY</code> under Project Settings → Environment Variables (see <a href="https://about.marginalia-search.com/article/api/" target="_blank" rel="noopener">Marginalia API docs</a>). Clear a field and save to remove it. Use “Clear Google token” if search fails after rotating credentials.
-          </p>
-          <div class="api-settings-field">
-            <label class="api-settings-label" for="api-settings-tavily-key">Tavily API key</label>
-            <input
-              type="password"
-              class="api-settings-input"
-              id="api-settings-tavily-key"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="tvly-…"
-            />
-          </div>
-          <div class="api-settings-field">
-            <label class="api-settings-label" for="api-settings-google-cx">Google Custom Search Engine ID (cx)</label>
-            <input
-              type="text"
-              class="api-settings-input"
-              id="api-settings-google-cx"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="cx"
-            />
-          </div>
-          <div class="api-settings-field">
-            <label class="api-settings-label" for="api-settings-google-sa">Google service account JSON</label>
-            <textarea
-              class="api-settings-textarea api-settings-json"
-              id="api-settings-google-sa"
-              rows="8"
-              spellcheck="false"
-              placeholder="Paste the full service account JSON from Google Cloud"
-            ></textarea>
-          </div>
-          <p class="api-settings-json-error" id="api-settings-json-error" hidden></p>
-
-          <div class="api-settings-actions">
-            <button type="button" class="api-settings-secondary" id="api-settings-clear-google-token">Clear Google token</button>
-            <div class="api-settings-actions-main">
-              <button type="button" class="api-settings-secondary" id="api-settings-close">Cancel</button>
-              <button type="button" class="api-settings-save" id="api-settings-save">Save</button>
-            </div>
-          </div>
-        </div>
-      </dialog>
 
       <!-- AI Answer Panel -->
       <div class="ai-panel" id="ai-panel" style="display: none;">
@@ -263,12 +210,10 @@
       <footer class="footer">
         <p>
           Powered by
+          <a href="https://exa.ai" target="_blank" rel="noopener">Exa</a>,
           <a href="https://brave.com/search/" target="_blank" rel="noopener"
             >Brave</a
           >,
-          <a href="https://google.com" target="_blank" rel="noopener">Google</a>,
-          <a href="https://tavily.com" target="_blank" rel="noopener">Tavily</a>
-          &
           <a href="https://search.marginalia.nu/" target="_blank" rel="noopener"
             >Marginalia</a
           >

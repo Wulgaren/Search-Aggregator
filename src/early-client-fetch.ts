@@ -1,22 +1,16 @@
-import { hasGoogleSearchConfigured, hasTavilySearchConfigured } from './api-keys';
 import { resolveQueryForBangHandling, redirectForBang } from './query-bangs';
 import { searchApiFetch } from './search-fetch';
-import { primeTavilyConnection } from './tavily-search';
 import type { EarlyFetchState } from './types';
 import { detectUtilityIntent } from './utility-intent';
 import { buildUtilityEarlyFetchPath } from './utility-early-path';
 
 /**
- * Starts `?q=` search fetches ASAP (wired from HTML before deferred `script.js`).
- * Shares `searchApiFetch` with the main bundle so Google/Tavily caching stays consistent.
- * When a Tavily key is present, primes DNS/TLS even on the homepage (no `?q=`).
- * Utility intents skip web/infobox/images early fetches (search is opt-in via UI).
- * Utility early fetch only when intent ≠ null and the intent needs a network call.
+ * Starts `?q=` fetches ASAP (wired from HTML before deferred `script.js`).
+ * Web search: Exa only. Marginalia/Brave/Wiby/images/infobox wait for the second wave
+ * after Exa settles in `startSearch`.
+ * Utility intents skip web search early fetches (search is opt-in via UI).
  */
 export function bootstrapEarlyFetch(): void {
-    const hasTavily = hasTavilySearchConfigured();
-    if (hasTavily) primeTavilyConnection();
-
     const q = new URLSearchParams(window.location.search).get('q');
     if (!q) return;
     const resolved = resolveQueryForBangHandling(q);
@@ -38,21 +32,8 @@ export function bootstrapEarlyFetch(): void {
         return;
     }
 
-    const base = `/api/search?q=${encodeURIComponent(searchQ)}&page=1&source=`;
-    const hasGoogle = hasGoogleSearchConfigured();
-    const enc = encodeURIComponent(searchQ);
-    const imgGoogle = `/api/search?q=${enc}&source=images&imageSource=google&page=1`;
-    const imgGooglePromise = hasGoogle ? searchApiFetch(imgGoogle) : null;
-    const early: EarlyFetchState = {
+    window.__earlyFetch = {
         query: searchQ,
-        brave: searchApiFetch(base + 'brave'),
-        ...(hasGoogle && imgGooglePromise
-            ? { google: searchApiFetch(base + 'google'), images: imgGooglePromise }
-            : {}),
-        ...(hasTavily ? { tavily: searchApiFetch(base + 'tavily') } : {}),
-        marginalia: searchApiFetch(base + 'marginalia'),
-        wiby: searchApiFetch(base + 'wiby'),
-        infobox: searchApiFetch(`/api/search?q=${enc}&source=infobox`),
+        exa: searchApiFetch(`/api/search?q=${encodeURIComponent(searchQ)}&page=1&source=exa`),
     };
-    window.__earlyFetch = early;
 }

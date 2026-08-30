@@ -64,28 +64,23 @@ function makeDeps(overrides: Partial<SearchDeps> = {}): SearchDeps {
         apiFetch: vi.fn(async () => jsonResponse({})),
         takeEarlyFetch: vi.fn(async () => null),
         isMergedView: vi.fn(() => false),
-        hasGoogleSearchConfigured: vi.fn(() => true),
-        hasTavilySearchConfigured: vi.fn(() => false),
-        openApiSettingsDialog: vi.fn(),
-        onGoogleCorrection: vi.fn(),
         ...overrides,
     };
 }
 
+function sourceFromPath(path: string): string | null {
+    return new URL(path, 'https://example.test').searchParams.get('source');
+}
+
 function apiFetchBySource(
     handlers: Partial<
-        Record<'brave' | 'google' | 'tavily' | 'marginalia' | 'wiby', () => Response | Promise<Response>>
+        Record<'exa' | 'rest' | 'brave' | 'marginalia' | 'wiby', () => Response | Promise<Response>>
     >
 ) {
     return vi.fn(async (path: string) => {
-        const source = new URL(path, 'https://example.test').searchParams.get('source') as
-            | 'brave'
-            | 'google'
-            | 'tavily'
-            | 'marginalia'
-            | 'wiby'
-            | null;
-        const handler = source ? handlers[source] : undefined;
+        const source = sourceFromPath(path);
+        const key = source === null || source === '' ? 'rest' : source;
+        const handler = handlers[key as keyof typeof handlers];
         if (!handler) return jsonResponse({});
         return handler();
     });
@@ -122,7 +117,7 @@ describe('createSearchResultsComponent', () => {
         deps.takeEarlyFetch = vi.fn(async () => null);
         const component = createSearchResultsComponent(elements, deps);
 
-        component.startSearch('cats');
+        void component.startSearch('cats');
 
         expect(elements.commercialResults.querySelectorAll('.skeleton-item')).toHaveLength(5);
         expect(elements.noncommercialResults.querySelectorAll('.skeleton-item')).toHaveLength(5);
@@ -130,145 +125,158 @@ describe('createSearchResultsComponent', () => {
         expect(component.getCurrentQuery()).toBe('cats');
     });
 
-    it('startSearch fetches brave, marginalia, and wiby via apiFetch when no early fetch', async () => {
-        deps.hasGoogleSearchConfigured = vi.fn(() => false);
-        const apiFetch = apiFetchBySource({
-            brave: () =>
-                jsonResponse({
-                    brave: sourcePayload({
-                        results: [makeResult({ title: 'Brave Hit', url: 'https://brave.example/a', source: 'brave' })],
+    it('fetches Exa first, then one unscoped rest request', async () => {
+        const order: string[] = [];
+        deps.apiFetch = vi.fn(async (path: string) => {
+            const source = sourceFromPath(path);
+            order.push(source ?? 'rest');
+            if (source === 'exa') {
+                return jsonResponse({
+                    exa: sourcePayload({
+                        results: [makeResult({ title: 'Exa Hit', url: 'https://exa.example/a', source: 'exa' })],
                     }),
+                });
+            }
+            return jsonResponse({
+                brave: sourcePayload({
+                    results: [makeResult({ title: 'Brave Hit', url: 'https://brave.example/a', source: 'brave' })],
                 }),
-            marginalia: () =>
-                jsonResponse({
-                    marginalia: sourcePayload({
-                        results: [makeResult({ title: 'Marg Hit', url: 'https://marg.example/a', source: 'marginalia' })],
-                    }),
+                marginalia: sourcePayload({
+                    results: [makeResult({ title: 'Marg Hit', url: 'https://marg.example/a', source: 'marginalia' })],
                 }),
-            wiby: () =>
-                jsonResponse({
-                    wiby: sourcePayload({
-                        results: [makeResult({ title: 'Wiby Hit', url: 'https://wiby.example/a', source: 'wiby' })],
-                    }),
+                wiby: sourcePayload({
+                    results: [makeResult({ title: 'Wiby Hit', url: 'https://wiby.example/a', source: 'wiby' })],
                 }),
+            });
         });
-        deps.apiFetch = apiFetch;
         deps.takeEarlyFetch = vi.fn(async () => null);
         const component = createSearchResultsComponent(elements, deps);
         component.initInfiniteScroll();
 
-        component.startSearch('cats');
+        await component.startSearch('cats');
         await vi.waitFor(() => {
             expect(elements.commercialResults.querySelector('.result-item')).toBeTruthy();
             expect(elements.noncommercialResults.querySelectorAll('.result-item').length).toBeGreaterThan(0);
         });
 
-        const paths = apiFetch.mock.calls.map(([path]) => path as string);
-        expect(paths.some((p) => p.includes('source=brave'))).toBe(true);
-        expect(paths.some((p) => p.includes('source=marginalia'))).toBe(true);
-        expect(paths.some((p) => p.includes('source=wiby'))).toBe(true);
-        expect(paths.some((p) => p.includes('source=google'))).toBe(false);
+        expect(order).toEqual(['exa', 'rest']);
+        expect(elements.commercialResults.textContent).toContain('Exa Hit');
         expect(elements.commercialResults.textContent).toContain('Brave Hit');
         expect(elements.noncommercialResults.textContent).toMatch(/Marg Hit|Wiby Hit/);
+        expect(resultTitles(elements.commercialResults)[0]).toContain('Exa Hit');
     });
 
-    it('fetchTavily merges Tavily results into the commercial column', async () => {
-        deps.hasGoogleSearchConfigured = vi.fn(() => false);
-        const apiFetch = apiFetchBySource({
-            brave: () =>
-                jsonResponse({
-                    brave: sourcePayload({
-                        results: [makeResult({ title: 'Brave Hit', url: 'https://brave.example/a', source: 'brave' })],
-                    }),
-                }),
-            tavily: () =>
-                jsonResponse({
-                    tavily: sourcePayload({
-                        results: [
-                            makeResult({ title: 'Tavily Hit', url: 'https://tavily.example/a', source: 'tavily' }),
-                        ],
-                    }),
-                }),
-            marginalia: () => jsonResponse({ marginalia: sourcePayload() }),
-            wiby: () => jsonResponse({ wiby: sourcePayload() }),
+    it('does not start the rest request until Exa settles', async () => {
+        let resolveExa!: (value: Response) => void;
+        let resolveRest!: (value: Response) => void;
+        const exaPromise = new Promise<Response>((resolve) => {
+            resolveExa = resolve;
         });
-        deps.apiFetch = apiFetch;
-        deps.hasTavilySearchConfigured = vi.fn(() => true);
-        deps.takeEarlyFetch = vi.fn(async () => null);
+        const restPromise = new Promise<Response>((resolve) => {
+            resolveRest = resolve;
+        });
+        let restStarted = false;
+        deps.apiFetch = vi.fn(async (path: string) => {
+            const source = sourceFromPath(path);
+            if (source === 'exa') return exaPromise;
+            restStarted = true;
+            return restPromise;
+        });
         const component = createSearchResultsComponent(elements, deps);
-        component.initInfiniteScroll();
+        void component.startSearch('hold');
 
-        component.startSearch('cats');
-        component.fetchTavily('cats');
         await vi.waitFor(() => {
-            expect(elements.commercialResults.textContent).toContain('Tavily Hit');
-            expect(elements.commercialResults.textContent).toContain('Brave Hit');
+            expect(vi.mocked(deps.apiFetch).mock.calls.length).toBeGreaterThan(0);
         });
-        expect(elements.commercialResults.textContent).toContain('Tavily');
+        expect(restStarted).toBe(false);
+        expect(elements.noncommercialResults.querySelectorAll('.skeleton-item').length).toBeGreaterThan(0);
+
+        resolveExa(
+            jsonResponse({
+                exa: sourcePayload({
+                    results: [makeResult({ title: 'Exa Hit', url: 'https://exa.example/a', source: 'exa' })],
+                }),
+            })
+        );
+
+        await vi.waitFor(() => {
+            expect(restStarted).toBe(true);
+            expect(elements.commercialResults.textContent).toContain('Exa Hit');
+        });
+        expect(elements.commercialResults.querySelectorAll('.skeleton-item').length).toBeGreaterThan(0);
+
+        resolveRest(
+            jsonResponse({
+                brave: sourcePayload(),
+                marginalia: sourcePayload(),
+                wiby: sourcePayload(),
+            })
+        );
+
+        await vi.waitFor(() => {
+            expect(elements.commercialResults.querySelectorAll('.skeleton-item')).toHaveLength(0);
+        });
     });
 
-    it('uses takeEarlyFetch for page-1 brave when present', async () => {
-        deps.hasGoogleSearchConfigured = vi.fn(() => false);
+    it('uses takeEarlyFetch for page-1 Exa when present', async () => {
         const early = jsonResponse({
-            brave: sourcePayload({
-                results: [makeResult({ title: 'Early Brave', url: 'https://brave.example/early', source: 'brave' })],
+            exa: sourcePayload({
+                results: [makeResult({ title: 'Early Exa', url: 'https://exa.example/early', source: 'exa' })],
             }),
         });
-        deps.takeEarlyFetch = vi.fn(async (key) => (key === 'brave' ? early : null));
+        deps.takeEarlyFetch = vi.fn(async (key) => (key === 'exa' ? early : null));
         deps.apiFetch = apiFetchBySource({
-            marginalia: () => jsonResponse({ marginalia: sourcePayload() }),
-            wiby: () => jsonResponse({ wiby: sourcePayload() }),
+            rest: () => jsonResponse({ brave: sourcePayload(), marginalia: sourcePayload(), wiby: sourcePayload() }),
         });
         const component = createSearchResultsComponent(elements, deps);
         component.initInfiniteScroll();
 
-        component.startSearch('early');
+        await component.startSearch('early');
         await vi.waitFor(() => {
-            expect(elements.commercialResults.textContent).toContain('Early Brave');
+            expect(elements.commercialResults.textContent).toContain('Early Exa');
         });
 
-        expect(deps.takeEarlyFetch).toHaveBeenCalledWith('brave', 'early');
-        const braveApiCalls = vi
+        expect(deps.takeEarlyFetch).toHaveBeenCalledWith('exa', 'early');
+        const exaApiCalls = vi
             .mocked(deps.apiFetch)
-            .mock.calls.filter(([path]) => String(path).includes('source=brave'));
-        expect(braveApiCalls).toHaveLength(0);
+            .mock.calls.filter(([path]) => String(path).includes('source=exa'));
+        expect(exaApiCalls).toHaveLength(0);
+        expect(vi.mocked(deps.apiFetch).mock.calls.some(([path]) => !sourceFromPath(String(path)))).toBe(true);
     });
 
-    it('paints Google first then waits for rest gate before Brave', async () => {
-        let resolveBrave!: (value: Response) => void;
-        const bravePromise = new Promise<Response>((resolve) => {
-            resolveBrave = resolve;
+    it('paints Exa first then waits for rest before Brave', async () => {
+        let resolveRest!: (value: Response) => void;
+        const restPromise = new Promise<Response>((resolve) => {
+            resolveRest = resolve;
         });
         deps.apiFetch = apiFetchBySource({
-            brave: () => bravePromise,
-            google: () =>
+            exa: () =>
                 jsonResponse({
-                    google: sourcePayload({
-                        results: [makeResult({ title: 'Google Hit', url: 'https://google.example/a', source: 'google' })],
+                    exa: sourcePayload({
+                        results: [makeResult({ title: 'Exa Hit', url: 'https://exa.example/a', source: 'exa' })],
                     }),
                 }),
-            marginalia: () => jsonResponse({ marginalia: sourcePayload() }),
-            wiby: () => jsonResponse({ wiby: sourcePayload() }),
+            rest: () => restPromise,
         });
-        deps.takeEarlyFetch = vi.fn(async () => null);
         const component = createSearchResultsComponent(elements, deps);
         component.initInfiniteScroll();
 
-        component.startSearch('gate');
-        component.fetchGoogle('gate');
+        void component.startSearch('gate');
 
         await vi.waitFor(() => {
-            expect(elements.commercialResults.textContent).toContain('Google Hit');
+            expect(elements.commercialResults.textContent).toContain('Exa Hit');
         });
         expect(elements.commercialResults.querySelectorAll('.skeleton-item').length).toBeGreaterThan(0);
         expect(elements.commercialResults.textContent).not.toContain('Brave Hit');
         expect(elements.noncommercialResults.querySelectorAll('.skeleton-item').length).toBeGreaterThan(0);
 
-        resolveBrave(
+        resolveRest(
             jsonResponse({
                 brave: sourcePayload({
                     results: [makeResult({ title: 'Brave Hit', url: 'https://brave.example/a', source: 'brave' })],
                 }),
+                marginalia: sourcePayload(),
+                wiby: sourcePayload(),
             })
         );
 
@@ -276,276 +284,62 @@ describe('createSearchResultsComponent', () => {
             expect(elements.commercialResults.textContent).toContain('Brave Hit');
         });
         expect(elements.commercialResults.querySelectorAll('.skeleton-item')).toHaveLength(0);
-        const titles = [...elements.commercialResults.querySelectorAll('.result-title')].map((el) => el.textContent);
-        expect(titles[0]).toContain('Google Hit');
-        expect(titles[1]).toContain('Brave Hit');
+        expect(resultTitles(elements.commercialResults)).toEqual(['Exa Hit', 'Brave Hit']);
     });
 
-    it('paints Marginalia in the noncommercial column before rest gate', async () => {
-        let resolveBrave!: (value: Response) => void;
-        const bravePromise = new Promise<Response>((resolve) => {
-            resolveBrave = resolve;
+    it('holds noncommercial until the rest request settles', async () => {
+        let resolveRest!: (value: Response) => void;
+        const restPromise = new Promise<Response>((resolve) => {
+            resolveRest = resolve;
         });
         deps.apiFetch = apiFetchBySource({
-            brave: () => bravePromise,
-            google: () =>
+            exa: () =>
                 jsonResponse({
-                    google: sourcePayload({
-                        results: [makeResult({ title: 'Google Hit', url: 'https://google.example/a', source: 'google' })],
+                    exa: sourcePayload({
+                        results: [makeResult({ title: 'Exa Hit', url: 'https://exa.example/a', source: 'exa' })],
                     }),
                 }),
-            marginalia: () =>
-                jsonResponse({
-                    marginalia: sourcePayload({
-                        results: [
-                            makeResult({ title: 'Marg Hit', url: 'https://marg.example/a', source: 'marginalia' }),
-                        ],
-                    }),
-                }),
-            wiby: () => jsonResponse({ wiby: sourcePayload() }),
+            rest: () => restPromise,
         });
-        deps.takeEarlyFetch = vi.fn(async () => null);
         const component = createSearchResultsComponent(elements, deps);
         component.initInfiniteScroll();
 
-        component.startSearch('gate');
-        component.fetchGoogle('gate');
+        void component.startSearch('gate');
 
         await vi.waitFor(() => {
-            expect(elements.commercialResults.textContent).toContain('Google Hit');
-            expect(elements.noncommercialResults.textContent).toContain('Marg Hit');
+            expect(elements.commercialResults.textContent).toContain('Exa Hit');
         });
-        expect(elements.noncommercialResults.querySelectorAll('.skeleton-item').length).toBeGreaterThan(0);
-        expect(elements.commercialResults.textContent).not.toContain('Brave Hit');
-
-        resolveBrave(
-            jsonResponse({
-                brave: sourcePayload({
-                    results: [makeResult({ title: 'Brave Hit', url: 'https://brave.example/a', source: 'brave' })],
-                }),
-            })
-        );
-
-        await vi.waitFor(() => {
-            expect(elements.commercialResults.textContent).toContain('Brave Hit');
-        });
-        expect(elements.noncommercialResults.querySelectorAll('.skeleton-item')).toHaveLength(0);
-        expect(elements.noncommercialResults.textContent).toContain('Marg Hit');
-        expect(elements.noncommercialResults.textContent).not.toContain('Brave Hit');
-    });
-
-    it('holds Google and Marginalia until both settle, then paints the pair before Brave', async () => {
-        let resolveBrave!: (value: Response) => void;
-        let resolveMarginalia!: (value: Response) => void;
-        const bravePromise = new Promise<Response>((resolve) => {
-            resolveBrave = resolve;
-        });
-        const margPromise = new Promise<Response>((resolve) => {
-            resolveMarginalia = resolve;
-        });
-        let googleSettled = false;
-        deps.apiFetch = apiFetchBySource({
-            brave: () => bravePromise,
-            google: () => {
-                googleSettled = true;
-                return jsonResponse({
-                    google: sourcePayload({
-                        results: [makeResult({ title: 'Google Hit', url: 'https://google.example/a', source: 'google' })],
-                    }),
-                });
-            },
-            marginalia: () => margPromise,
-            wiby: () => jsonResponse({ wiby: sourcePayload() }),
-        });
-        deps.takeEarlyFetch = vi.fn(async () => null);
-        const component = createSearchResultsComponent(elements, deps);
-        component.initInfiniteScroll();
-
-        component.startSearch('hold');
-        component.fetchGoogle('hold');
-
-        await vi.waitFor(() => {
-            expect(googleSettled).toBe(true);
-        });
-        expect(elements.commercialResults.textContent).not.toContain('Google Hit');
         expect(elements.noncommercialResults.textContent).not.toContain('Marg Hit');
-        expect(elements.commercialResults.querySelectorAll('.skeleton-item').length).toBeGreaterThan(0);
         expect(elements.noncommercialResults.querySelectorAll('.skeleton-item').length).toBeGreaterThan(0);
 
-        resolveMarginalia(
+        resolveRest(
             jsonResponse({
+                brave: sourcePayload(),
                 marginalia: sourcePayload({
                     results: [makeResult({ title: 'Marg Hit', url: 'https://marg.example/a', source: 'marginalia' })],
                 }),
+                wiby: sourcePayload(),
             })
         );
 
         await vi.waitFor(() => {
-            expect(elements.commercialResults.textContent).toContain('Google Hit');
             expect(elements.noncommercialResults.textContent).toContain('Marg Hit');
         });
-        expect(elements.commercialResults.textContent).not.toContain('Brave Hit');
-        expect(elements.commercialResults.querySelectorAll('.skeleton-item').length).toBeGreaterThan(0);
-
-        resolveBrave(
-            jsonResponse({
-                brave: sourcePayload({
-                    results: [makeResult({ title: 'Brave Hit', url: 'https://brave.example/a', source: 'brave' })],
-                }),
-            })
-        );
-
-        await vi.waitFor(() => {
-            expect(elements.commercialResults.textContent).toContain('Brave Hit');
-        });
-        expect(elements.commercialResults.querySelectorAll('.skeleton-item')).toHaveLength(0);
-        expect(elements.noncommercialResults.textContent).toContain('Marg Hit');
-    });
-
-    it('holds Marginalia until Google settles before painting the pair', async () => {
-        let resolveBrave!: (value: Response) => void;
-        let resolveGoogle!: (value: Response) => void;
-        const bravePromise = new Promise<Response>((resolve) => {
-            resolveBrave = resolve;
-        });
-        const googlePromise = new Promise<Response>((resolve) => {
-            resolveGoogle = resolve;
-        });
-        let marginaliaSettled = false;
-        deps.apiFetch = apiFetchBySource({
-            brave: () => bravePromise,
-            google: () => googlePromise,
-            marginalia: () => {
-                marginaliaSettled = true;
-                return jsonResponse({
-                    marginalia: sourcePayload({
-                        results: [
-                            makeResult({ title: 'Marg Hit', url: 'https://marg.example/a', source: 'marginalia' }),
-                        ],
-                    }),
-                });
-            },
-            wiby: () => jsonResponse({ wiby: sourcePayload() }),
-        });
-        deps.takeEarlyFetch = vi.fn(async () => null);
-        const component = createSearchResultsComponent(elements, deps);
-        component.initInfiniteScroll();
-
-        component.startSearch('hold');
-        component.fetchGoogle('hold');
-
-        await vi.waitFor(() => {
-            expect(marginaliaSettled).toBe(true);
-        });
-        expect(elements.commercialResults.textContent).not.toContain('Google Hit');
-        expect(elements.noncommercialResults.textContent).not.toContain('Marg Hit');
-
-        resolveGoogle(
-            jsonResponse({
-                google: sourcePayload({
-                    results: [makeResult({ title: 'Google Hit', url: 'https://google.example/a', source: 'google' })],
-                }),
-            })
-        );
-
-        await vi.waitFor(() => {
-            expect(elements.commercialResults.textContent).toContain('Google Hit');
-            expect(elements.noncommercialResults.textContent).toContain('Marg Hit');
-        });
-        expect(elements.commercialResults.textContent).not.toContain('Brave Hit');
-
-        resolveBrave(
-            jsonResponse({
-                brave: sourcePayload({
-                    results: [makeResult({ title: 'Brave Hit', url: 'https://brave.example/a', source: 'brave' })],
-                }),
-            })
-        );
-
-        await vi.waitFor(() => {
-            expect(elements.commercialResults.textContent).toContain('Brave Hit');
-        });
-    });
-
-    it('holds the merged Google/Marginalia braid until both settle', async () => {
-        deps.isMergedView = vi.fn(() => true);
-        let resolveBrave!: (value: Response) => void;
-        let resolveMarginalia!: (value: Response) => void;
-        const bravePromise = new Promise<Response>((resolve) => {
-            resolveBrave = resolve;
-        });
-        const margPromise = new Promise<Response>((resolve) => {
-            resolveMarginalia = resolve;
-        });
-        let googleSettled = false;
-        deps.apiFetch = apiFetchBySource({
-            brave: () => bravePromise,
-            google: () => {
-                googleSettled = true;
-                return jsonResponse({
-                    google: sourcePayload({
-                        results: [makeResult({ title: 'G1', url: 'https://google.example/1', source: 'google' })],
-                    }),
-                });
-            },
-            marginalia: () => margPromise,
-            wiby: () => jsonResponse({ wiby: sourcePayload() }),
-        });
-        deps.takeEarlyFetch = vi.fn(async () => null);
-        const component = createSearchResultsComponent(elements, deps);
-        component.initInfiniteScroll();
-
-        component.startSearch('braid-hold');
-        component.fetchGoogle('braid-hold');
-
-        await vi.waitFor(() => {
-            expect(googleSettled).toBe(true);
-        });
-        expect(elements.mergedResults.textContent).not.toContain('G1');
-        expect(elements.mergedResults.querySelectorAll('.skeleton-item').length).toBeGreaterThan(0);
-
-        resolveMarginalia(
-            jsonResponse({
-                marginalia: sourcePayload({
-                    results: [makeResult({ title: 'M1', url: 'https://marg.example/1', source: 'marginalia' })],
-                }),
-            })
-        );
-
-        await vi.waitFor(() => {
-            expect(resultTitles(elements.mergedResults)).toEqual(['G1', 'M1']);
-        });
-        expect(elements.mergedResults.querySelectorAll('.skeleton-item').length).toBeGreaterThan(0);
-
-        resolveBrave(
-            jsonResponse({
-                brave: sourcePayload({
-                    results: [makeResult({ title: 'B1', url: 'https://brave.example/1', source: 'brave' })],
-                }),
-            })
-        );
-
-        await vi.waitFor(() => {
-            expect(resultTitles(elements.mergedResults)).toEqual(['G1', 'M1', 'B1']);
-        });
-        expect(elements.mergedResults.querySelectorAll('.skeleton-item')).toHaveLength(0);
+        expect(elements.noncommercialResults.querySelectorAll('.skeleton-item')).toHaveLength(0);
     });
 
     it('appends Wiby under Marginalia instead of zipping them', async () => {
-        deps.hasGoogleSearchConfigured = vi.fn(() => false);
         deps.apiFetch = apiFetchBySource({
-            brave: () => jsonResponse({ brave: sourcePayload() }),
-            marginalia: () =>
+            exa: () => jsonResponse({ exa: sourcePayload() }),
+            rest: () =>
                 jsonResponse({
+                    brave: sourcePayload(),
                     marginalia: sourcePayload({
                         results: [
                             makeResult({ title: 'Marg 1', url: 'https://marg.example/1', source: 'marginalia' }),
                             makeResult({ title: 'Marg 2', url: 'https://marg.example/2', source: 'marginalia' }),
                         ],
                     }),
-                }),
-            wiby: () =>
-                jsonResponse({
                     wiby: sourcePayload({
                         results: [
                             makeResult({ title: 'Wiby 1', url: 'https://wiby.example/1', source: 'wiby' }),
@@ -554,67 +348,44 @@ describe('createSearchResultsComponent', () => {
                     }),
                 }),
         });
-        deps.takeEarlyFetch = vi.fn(async () => null);
         const component = createSearchResultsComponent(elements, deps);
         component.initInfiniteScroll();
 
-        component.startSearch('append');
+        await component.startSearch('append');
         await vi.waitFor(() => {
             expect(resultTitles(elements.noncommercialResults)).toEqual(['Marg 1', 'Marg 2', 'Wiby 1', 'Wiby 2']);
         });
     });
 
-    it('entwines Google and Marginalia on merged view then zips the rest underneath', async () => {
+    it('entwines Exa and Marginalia on merged view then zips the rest underneath', async () => {
         deps.isMergedView = vi.fn(() => true);
-        let resolveBrave!: (value: Response) => void;
-        const bravePromise = new Promise<Response>((resolve) => {
-            resolveBrave = resolve;
+        let resolveRest!: (value: Response) => void;
+        const restPromise = new Promise<Response>((resolve) => {
+            resolveRest = resolve;
         });
         deps.apiFetch = apiFetchBySource({
-            brave: () => bravePromise,
-            google: () =>
+            exa: () =>
                 jsonResponse({
-                    google: sourcePayload({
+                    exa: sourcePayload({
                         results: [
-                            makeResult({ title: 'G1', url: 'https://google.example/1', source: 'google' }),
-                            makeResult({ title: 'G2', url: 'https://google.example/2', source: 'google' }),
+                            makeResult({ title: 'E1', url: 'https://exa.example/1', source: 'exa' }),
+                            makeResult({ title: 'E2', url: 'https://exa.example/2', source: 'exa' }),
                         ],
                     }),
                 }),
-            marginalia: () =>
-                jsonResponse({
-                    marginalia: sourcePayload({
-                        results: [
-                            makeResult({ title: 'M1', url: 'https://marg.example/1', source: 'marginalia' }),
-                            makeResult({ title: 'M2', url: 'https://marg.example/2', source: 'marginalia' }),
-                        ],
-                    }),
-                }),
-            wiby: () =>
-                jsonResponse({
-                    wiby: sourcePayload({
-                        results: [
-                            makeResult({ title: 'W1', url: 'https://wiby.example/1', source: 'wiby' }),
-                            makeResult({ title: 'W2', url: 'https://wiby.example/2', source: 'wiby' }),
-                        ],
-                    }),
-                }),
+            rest: () => restPromise,
         });
-        deps.takeEarlyFetch = vi.fn(async () => null);
         const component = createSearchResultsComponent(elements, deps);
         component.initInfiniteScroll();
 
-        component.startSearch('braid');
-        component.fetchGoogle('braid');
+        void component.startSearch('braid');
 
         await vi.waitFor(() => {
-            expect(resultTitles(elements.mergedResults)).toEqual(['G1', 'M1', 'G2', 'M2']);
+            expect(resultTitles(elements.mergedResults)).toEqual(['E1', 'E2']);
         });
         expect(elements.mergedResults.querySelectorAll('.skeleton-item').length).toBeGreaterThan(0);
-        expect(elements.mergedResults.textContent).not.toContain('W1');
-        expect(elements.mergedResults.textContent).not.toContain('B1');
 
-        resolveBrave(
+        resolveRest(
             jsonResponse({
                 brave: sourcePayload({
                     results: [
@@ -622,92 +393,75 @@ describe('createSearchResultsComponent', () => {
                         makeResult({ title: 'B2', url: 'https://brave.example/2', source: 'brave' }),
                     ],
                 }),
+                marginalia: sourcePayload({
+                    results: [
+                        makeResult({ title: 'M1', url: 'https://marg.example/1', source: 'marginalia' }),
+                        makeResult({ title: 'M2', url: 'https://marg.example/2', source: 'marginalia' }),
+                    ],
+                }),
+                wiby: sourcePayload({
+                    results: [
+                        makeResult({ title: 'W1', url: 'https://wiby.example/1', source: 'wiby' }),
+                        makeResult({ title: 'W2', url: 'https://wiby.example/2', source: 'wiby' }),
+                    ],
+                }),
             })
         );
 
         await vi.waitFor(() => {
-            expect(resultTitles(elements.mergedResults)).toEqual(['G1', 'M1', 'G2', 'M2', 'B1', 'W1', 'B2', 'W2']);
+            expect(resultTitles(elements.mergedResults)).toEqual(['E1', 'M1', 'E2', 'M2', 'B1', 'W1', 'B2', 'W2']);
         });
         expect(elements.mergedResults.querySelectorAll('.skeleton-item')).toHaveLength(0);
     });
 
-    it('lets Google win URL duplicates in the merged Google/Marginalia braid', async () => {
+    it('lets Exa win URL duplicates in the merged Exa/Marginalia braid', async () => {
         deps.isMergedView = vi.fn(() => true);
         deps.apiFetch = apiFetchBySource({
-            brave: () => jsonResponse({ brave: sourcePayload() }),
-            google: () =>
+            exa: () =>
                 jsonResponse({
-                    google: sourcePayload({
+                    exa: sourcePayload({
                         results: [
-                            makeResult({ title: 'Google Dup', url: 'https://dup.example/x', source: 'google' }),
-                            makeResult({ title: 'G2', url: 'https://google.example/2', source: 'google' }),
+                            makeResult({ title: 'Exa Dup', url: 'https://dup.example/x', source: 'exa' }),
+                            makeResult({ title: 'E2', url: 'https://exa.example/2', source: 'exa' }),
                         ],
                     }),
                 }),
-            marginalia: () =>
+            rest: () =>
                 jsonResponse({
+                    brave: sourcePayload(),
                     marginalia: sourcePayload({
                         results: [
                             makeResult({ title: 'Marg Dup', url: 'https://dup.example/x', source: 'marginalia' }),
                             makeResult({ title: 'M2', url: 'https://marg.example/2', source: 'marginalia' }),
                         ],
                     }),
+                    wiby: sourcePayload(),
                 }),
-            wiby: () => jsonResponse({ wiby: sourcePayload() }),
         });
-        deps.takeEarlyFetch = vi.fn(async () => null);
         const component = createSearchResultsComponent(elements, deps);
         component.initInfiniteScroll();
 
-        component.startSearch('dup');
-        component.fetchGoogle('dup');
-
+        await component.startSearch('dup');
         await vi.waitFor(() => {
-            expect(resultTitles(elements.mergedResults)).toEqual(['Google Dup', 'G2', 'M2']);
+            expect(resultTitles(elements.mergedResults)).toEqual(['Exa Dup', 'E2', 'M2']);
         });
         expect(elements.mergedResults.textContent).not.toContain('Marg Dup');
     });
 
-    it('fetchGoogle uses apiFetch/takeEarlyFetch for google source', async () => {
+    it('shows commercial error-state when exa and brave both fail', async () => {
         deps.apiFetch = apiFetchBySource({
-            brave: () => jsonResponse({ brave: sourcePayload() }),
-            marginalia: () => jsonResponse({ marginalia: sourcePayload() }),
-            wiby: () => jsonResponse({ wiby: sourcePayload() }),
-            google: () =>
+            exa: () => jsonResponse({ exa: sourcePayload({ error: 'exa down', hasMore: false }) }),
+            rest: () =>
                 jsonResponse({
-                    google: sourcePayload({
-                        results: [makeResult({ title: 'Google Hit', url: 'https://google.example/a', source: 'google' })],
-                    }),
+                    brave: sourcePayload({ error: 'brave down', hasMore: false }),
+                    marginalia: sourcePayload(),
+                    wiby: sourcePayload(),
                 }),
         });
-        deps.takeEarlyFetch = vi.fn(async () => null);
         const component = createSearchResultsComponent(elements, deps);
         component.initInfiniteScroll();
 
-        component.startSearch('cats');
-        component.fetchGoogle('cats');
-        await vi.waitFor(() => {
-            expect(elements.commercialResults.textContent).toContain('Google Hit');
-        });
-
-        expect(deps.takeEarlyFetch).toHaveBeenCalledWith('google', 'cats');
-        expect(
-            vi.mocked(deps.apiFetch).mock.calls.some(([path]) => String(path).includes('source=google'))
-        ).toBe(true);
-    });
-
-    it('shows commercial error-state when brave and google both fail', async () => {
-        deps.apiFetch = apiFetchBySource({
-            brave: () => jsonResponse({ brave: sourcePayload({ error: 'brave down', hasMore: false }) }),
-            google: () => jsonResponse({ google: sourcePayload({ error: 'google down', hasMore: false }) }),
-            marginalia: () => jsonResponse({ marginalia: sourcePayload() }),
-            wiby: () => jsonResponse({ wiby: sourcePayload() }),
-        });
-        const component = createSearchResultsComponent(elements, deps);
-        component.initInfiniteScroll();
-
-        component.startSearch('fail');
-        component.fetchGoogle('fail');
+        await component.startSearch('fail');
         await vi.waitFor(() => {
             expect(elements.commercialResults.querySelector('.error-state')).toBeTruthy();
         });
@@ -716,15 +470,17 @@ describe('createSearchResultsComponent', () => {
 
     it('shows commercial empty-state when sources return no results', async () => {
         deps.apiFetch = apiFetchBySource({
-            brave: () => jsonResponse({ brave: sourcePayload() }),
-            google: () => jsonResponse({ google: sourcePayload() }),
-            marginalia: () => jsonResponse({ marginalia: sourcePayload() }),
-            wiby: () => jsonResponse({ wiby: sourcePayload() }),
+            exa: () => jsonResponse({ exa: sourcePayload() }),
+            rest: () =>
+                jsonResponse({
+                    brave: sourcePayload(),
+                    marginalia: sourcePayload(),
+                    wiby: sourcePayload(),
+                }),
         });
         const component = createSearchResultsComponent(elements, deps);
 
-        component.startSearch('empty');
-        component.fetchGoogle('empty');
+        await component.startSearch('empty');
         await vi.waitFor(() => {
             expect(elements.commercialResults.querySelector('.empty-state')).toBeTruthy();
         });
@@ -732,15 +488,18 @@ describe('createSearchResultsComponent', () => {
     });
 
     it('shows noncommercial error-state when marginalia and wiby both fail', async () => {
-        deps.hasGoogleSearchConfigured = vi.fn(() => false);
         deps.apiFetch = apiFetchBySource({
-            brave: () => jsonResponse({ brave: sourcePayload() }),
-            marginalia: () => jsonResponse({ marginalia: sourcePayload({ error: 'marg fail', hasMore: false }) }),
-            wiby: () => jsonResponse({ wiby: sourcePayload({ error: 'wiby fail', hasMore: false }) }),
+            exa: () => jsonResponse({ exa: sourcePayload() }),
+            rest: () =>
+                jsonResponse({
+                    brave: sourcePayload(),
+                    marginalia: sourcePayload({ error: 'marg fail', hasMore: false }),
+                    wiby: sourcePayload({ error: 'wiby fail', hasMore: false }),
+                }),
         });
         const component = createSearchResultsComponent(elements, deps);
 
-        component.startSearch('nc-fail');
+        await component.startSearch('nc-fail');
         await vi.waitFor(() => {
             expect(elements.noncommercialResults.querySelector('.error-state')).toBeTruthy();
         });
@@ -748,44 +507,22 @@ describe('createSearchResultsComponent', () => {
     });
 
     it('shows noncommercial empty-state when both return no results', async () => {
-        deps.hasGoogleSearchConfigured = vi.fn(() => false);
         deps.apiFetch = apiFetchBySource({
-            brave: () => jsonResponse({ brave: sourcePayload() }),
-            marginalia: () => jsonResponse({ marginalia: sourcePayload() }),
-            wiby: () => jsonResponse({ wiby: sourcePayload() }),
+            exa: () => jsonResponse({ exa: sourcePayload() }),
+            rest: () =>
+                jsonResponse({
+                    brave: sourcePayload(),
+                    marginalia: sourcePayload(),
+                    wiby: sourcePayload(),
+                }),
         });
         const component = createSearchResultsComponent(elements, deps);
 
-        component.startSearch('nc-empty');
+        await component.startSearch('nc-empty');
         await vi.waitFor(() => {
             expect(elements.noncommercialResults.querySelector('.empty-state')).toBeTruthy();
         });
         expect(elements.noncommercialResults.textContent).toContain('No results found');
-    });
-
-    it('calls onGoogleCorrection when google returns correctedQuery', async () => {
-        const onGoogleCorrection = vi.fn();
-        deps.onGoogleCorrection = onGoogleCorrection;
-        deps.apiFetch = apiFetchBySource({
-            brave: () => jsonResponse({ brave: sourcePayload() }),
-            marginalia: () => jsonResponse({ marginalia: sourcePayload() }),
-            wiby: () => jsonResponse({ wiby: sourcePayload() }),
-            google: () =>
-                jsonResponse({
-                    google: sourcePayload({
-                        correctedQuery: 'corrected cats',
-                        results: [makeResult({ title: 'G', url: 'https://g.example/1', source: 'google' })],
-                    }),
-                }),
-        });
-        const component = createSearchResultsComponent(elements, deps);
-        component.initInfiniteScroll();
-
-        component.startSearch('cats');
-        component.fetchGoogle('cats');
-        await vi.waitFor(() => {
-            expect(onGoogleCorrection).toHaveBeenCalledWith('cats', 'corrected cats');
-        });
     });
 
     it('aborts in-flight page-1 fetches when a new search starts', async () => {
@@ -806,8 +543,8 @@ describe('createSearchResultsComponent', () => {
         deps.takeEarlyFetch = vi.fn(async () => null);
         const component = createSearchResultsComponent(elements, deps);
 
-        component.startSearch('first');
-        component.startSearch('second');
+        void component.startSearch('first');
+        void component.startSearch('second');
 
         await vi.waitFor(() => {
             expect(abortErrors.some((signal) => signal.aborted)).toBe(true);
@@ -815,21 +552,19 @@ describe('createSearchResultsComponent', () => {
     });
 
     it('reset clears query and restores placeholder empty-states', async () => {
-        deps.hasGoogleSearchConfigured = vi.fn(() => false);
         deps.apiFetch = apiFetchBySource({
-            brave: () =>
+            exa: () =>
                 jsonResponse({
-                    brave: sourcePayload({
-                        results: [makeResult({ title: 'Keep', url: 'https://brave.example/k', source: 'brave' })],
+                    exa: sourcePayload({
+                        results: [makeResult({ title: 'Keep', url: 'https://exa.example/k', source: 'exa' })],
                     }),
                 }),
-            marginalia: () => jsonResponse({ marginalia: sourcePayload() }),
-            wiby: () => jsonResponse({ wiby: sourcePayload() }),
+            rest: () => jsonResponse({ brave: sourcePayload(), marginalia: sourcePayload(), wiby: sourcePayload() }),
         });
         const component = createSearchResultsComponent(elements, deps);
         component.initInfiniteScroll();
 
-        component.startSearch('keep');
+        await component.startSearch('keep');
         await vi.waitFor(() => {
             expect(elements.commercialResults.textContent).toContain('Keep');
         });
@@ -855,53 +590,45 @@ describe('createSearchResultsComponent', () => {
     it('renders merged results when isMergedView is true', async () => {
         deps.isMergedView = vi.fn(() => true);
         deps.apiFetch = apiFetchBySource({
-            brave: () =>
+            exa: () =>
+                jsonResponse({
+                    exa: sourcePayload({
+                        results: [makeResult({ title: 'Exa M', url: 'https://exa.example/m', source: 'exa' })],
+                    }),
+                }),
+            rest: () =>
                 jsonResponse({
                     brave: sourcePayload({
                         results: [makeResult({ title: 'Brave M', url: 'https://brave.example/m', source: 'brave' })],
                     }),
-                }),
-            google: () =>
-                jsonResponse({
-                    google: sourcePayload({
-                        results: [makeResult({ title: 'Google M', url: 'https://google.example/m', source: 'google' })],
-                    }),
-                }),
-            marginalia: () =>
-                jsonResponse({
                     marginalia: sourcePayload({
                         results: [makeResult({ title: 'Marg M', url: 'https://marg.example/m', source: 'marginalia' })],
                     }),
+                    wiby: sourcePayload(),
                 }),
-            wiby: () => jsonResponse({ wiby: sourcePayload() }),
         });
         const component = createSearchResultsComponent(elements, deps);
         component.initInfiniteScroll();
 
-        component.startSearch('merge');
-        component.fetchGoogle('merge');
+        await component.startSearch('merge');
         await vi.waitFor(() => {
             expect(elements.mergedResults.querySelectorAll('.result-item').length).toBeGreaterThanOrEqual(2);
         });
-        expect(resultTitles(elements.mergedResults)).toEqual(['Google M', 'Marg M', 'Brave M']);
+        expect(resultTitles(elements.mergedResults)).toEqual(['Exa M', 'Marg M', 'Brave M']);
     });
 
-    it('network failure on commercial sources yields error-state after google also fails', async () => {
+    it('network failure on commercial sources yields error-state', async () => {
         deps.apiFetch = vi.fn(async (path: string) => {
-            const source = new URL(path, 'https://example.test').searchParams.get('source');
-            if (source === 'brave' || source === 'google') {
+            const source = sourceFromPath(path);
+            if (source === 'exa' || source === null) {
                 throw new Error('network down');
             }
-            return jsonResponse({
-                marginalia: sourcePayload(),
-                wiby: sourcePayload(),
-            });
+            return jsonResponse({});
         });
         deps.takeEarlyFetch = vi.fn(async () => null);
         const component = createSearchResultsComponent(elements, deps);
 
-        component.startSearch('net');
-        component.fetchGoogle('net');
+        await component.startSearch('net');
         await vi.waitFor(() => {
             expect(elements.commercialResults.querySelector('.error-state')).toBeTruthy();
         });

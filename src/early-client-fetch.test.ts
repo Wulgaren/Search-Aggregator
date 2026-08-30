@@ -6,15 +6,6 @@ vi.mock('./search-fetch', () => ({
     searchApiFetch: (...args: unknown[]) => searchApiFetch(...args),
 }));
 
-vi.mock('./api-keys', () => ({
-    hasGoogleSearchConfigured: vi.fn(() => false),
-    hasTavilySearchConfigured: vi.fn(() => false),
-}));
-
-vi.mock('./tavily-search', () => ({
-    primeTavilyConnection: vi.fn(),
-}));
-
 vi.mock('./query-bangs', async (importOriginal) => {
     const actual = await importOriginal<typeof import('./query-bangs')>();
     return {
@@ -23,16 +14,11 @@ vi.mock('./query-bangs', async (importOriginal) => {
     };
 });
 
-import { hasGoogleSearchConfigured, hasTavilySearchConfigured } from './api-keys';
 import { bootstrapEarlyFetch } from './early-client-fetch';
 import { redirectForBang } from './query-bangs';
-import { primeTavilyConnection } from './tavily-search';
 import type { EarlyFetchKey } from './types';
 
-const hasGoogle = vi.mocked(hasGoogleSearchConfigured);
-const hasTavily = vi.mocked(hasTavilySearchConfigured);
 const redirect = vi.mocked(redirectForBang);
-const primeTavily = vi.mocked(primeTavilyConnection);
 
 /** Mirrors script.ts takeEarlyFetchPromise consumption (not exported from early-client-fetch). */
 function takeEarlyFetchPromise(key: EarlyFetchKey, query: string): Promise<Response> | null {
@@ -41,16 +27,7 @@ function takeEarlyFetchPromise(key: EarlyFetchKey, query: string): Promise<Respo
     const promise = early[key];
     if (!promise) return null;
     delete early[key];
-    if (
-        !early.brave &&
-        !early.google &&
-        !early.tavily &&
-        !early.marginalia &&
-        !early.wiby &&
-        !early.images &&
-        !early.infobox &&
-        !early.utility
-    ) {
+    if (!early.exa && !early.images && !early.infobox && !early.utility) {
         delete window.__earlyFetch;
     }
     return promise;
@@ -64,10 +41,7 @@ describe('bootstrapEarlyFetch', () => {
                 headers: { 'Content-Type': 'application/json' },
             })
         );
-        hasGoogle.mockReturnValue(false);
-        hasTavily.mockReturnValue(false);
         redirect.mockReset();
-        primeTavily.mockReset();
         delete window.__earlyFetch;
         window.history.replaceState({}, '', '/');
         Object.defineProperty(window.navigator, 'language', {
@@ -85,68 +59,23 @@ describe('bootstrapEarlyFetch', () => {
         expect(() => bootstrapEarlyFetch()).not.toThrow();
         expect(window.__earlyFetch).toBeUndefined();
         expect(searchApiFetch).not.toHaveBeenCalled();
-        expect(primeTavily).not.toHaveBeenCalled();
     });
 
-    it('primes Tavily connection on homepage when key configured', () => {
-        hasTavily.mockReturnValue(true);
-        bootstrapEarlyFetch();
-        expect(primeTavily).toHaveBeenCalledTimes(1);
-        expect(window.__earlyFetch).toBeUndefined();
-        expect(searchApiFetch).not.toHaveBeenCalled();
-    });
-
-    it('registers early promises for ?q= without throwing', () => {
+    it('registers only Exa early promise for ?q=', () => {
         window.history.replaceState({}, '', '/?q=hello+world');
         expect(() => bootstrapEarlyFetch()).not.toThrow();
 
         const early = window.__earlyFetch;
         expect(early).toBeTruthy();
         expect(early!.query).toBe('hello world');
-        expect(early!.brave).toBeInstanceOf(Promise);
-        expect(early!.marginalia).toBeInstanceOf(Promise);
-        expect(early!.wiby).toBeInstanceOf(Promise);
-        expect(early!.infobox).toBeInstanceOf(Promise);
-        expect(early!.google).toBeUndefined();
-        expect(early!.tavily).toBeUndefined();
+        expect(early!.exa).toBeInstanceOf(Promise);
         expect(early!.images).toBeUndefined();
+        expect(early!.infobox).toBeUndefined();
         expect(early!.utility).toBeUndefined();
 
         const paths = searchApiFetch.mock.calls.map((c) => String(c[0]));
-        expect(paths).toEqual(
-            expect.arrayContaining([
-                expect.stringContaining('source=brave'),
-                expect.stringContaining('source=marginalia'),
-                expect.stringContaining('source=wiby'),
-                expect.stringContaining('source=infobox'),
-            ])
-        );
-        expect(paths.some((p) => p.includes('source=google'))).toBe(false);
-        expect(paths.some((p) => p.includes('source=tavily'))).toBe(false);
-        expect(paths.some((p) => p.includes('source=utility'))).toBe(false);
-    });
-
-    it('adds google + images early fetches when Google configured', () => {
-        hasGoogle.mockReturnValue(true);
-        window.history.replaceState({}, '', '/?q=cats');
-        bootstrapEarlyFetch();
-
-        expect(window.__earlyFetch!.google).toBeInstanceOf(Promise);
-        expect(window.__earlyFetch!.images).toBeInstanceOf(Promise);
-        const paths = searchApiFetch.mock.calls.map((c) => String(c[0]));
-        expect(paths.some((p) => p.includes('source=google'))).toBe(true);
-        expect(paths.some((p) => p.includes('imageSource=google'))).toBe(true);
-    });
-
-    it('adds tavily early fetch when Tavily configured', () => {
-        hasTavily.mockReturnValue(true);
-        window.history.replaceState({}, '', '/?q=cats');
-        bootstrapEarlyFetch();
-
-        expect(primeTavily).toHaveBeenCalledTimes(1);
-        expect(window.__earlyFetch!.tavily).toBeInstanceOf(Promise);
-        const paths = searchApiFetch.mock.calls.map((c) => String(c[0]));
-        expect(paths.some((p) => p.includes('source=tavily'))).toBe(true);
+        expect(paths).toEqual([expect.stringContaining('source=exa')]);
+        expect(paths).toHaveLength(1);
     });
 
     it('skips utility early fetch for non-intent queries', () => {
@@ -156,7 +85,8 @@ describe('bootstrapEarlyFetch', () => {
         expect(window.__earlyFetch?.utility).toBeUndefined();
         const paths = searchApiFetch.mock.calls.map((c) => String(c[0]));
         expect(paths.some((p) => p.includes('source=utility'))).toBe(false);
-        expect(paths).toHaveLength(4);
+        expect(paths).toHaveLength(1);
+        expect(paths[0]).toContain('source=exa');
     });
 
     it('registers utility early fetch for currency intent', () => {
@@ -164,8 +94,7 @@ describe('bootstrapEarlyFetch', () => {
         bootstrapEarlyFetch();
 
         expect(window.__earlyFetch?.utility).toBeInstanceOf(Promise);
-        expect(window.__earlyFetch?.brave).toBeUndefined();
-        expect(window.__earlyFetch?.marginalia).toBeUndefined();
+        expect(window.__earlyFetch?.exa).toBeUndefined();
         expect(window.__earlyFetch?.infobox).toBeUndefined();
         const paths = searchApiFetch.mock.calls.map((c) => String(c[0]));
         expect(paths).toHaveLength(1);
@@ -180,7 +109,7 @@ describe('bootstrapEarlyFetch', () => {
         bootstrapEarlyFetch();
 
         expect(window.__earlyFetch?.utility).toBeInstanceOf(Promise);
-        expect(window.__earlyFetch?.brave).toBeUndefined();
+        expect(window.__earlyFetch?.exa).toBeUndefined();
         const utilityPath = searchApiFetch.mock.calls
             .map((c) => String(c[0]))
             .find((p) => p.includes('source=utility'));
@@ -210,7 +139,7 @@ describe('bootstrapEarlyFetch', () => {
         bootstrapEarlyFetch();
 
         expect(window.__earlyFetch?.utility).toBeInstanceOf(Promise);
-        expect(window.__earlyFetch?.brave).toBeUndefined();
+        expect(window.__earlyFetch?.exa).toBeUndefined();
         const utilityPath = searchApiFetch.mock.calls
             .map((c) => String(c[0]))
             .find((p) => p.includes('source=utility'));
@@ -224,7 +153,7 @@ describe('bootstrapEarlyFetch', () => {
         bootstrapEarlyFetch();
         expect(window.__earlyFetch?.query).toBe('language');
         expect(window.__earlyFetch?.utility).toBeUndefined();
-        expect(window.__earlyFetch?.brave).toBeUndefined();
+        expect(window.__earlyFetch?.exa).toBeUndefined();
         expect(searchApiFetch).not.toHaveBeenCalled();
     });
 
@@ -241,7 +170,7 @@ describe('bootstrapEarlyFetch', () => {
         bootstrapEarlyFetch();
 
         expect(window.__earlyFetch?.utility).toBeInstanceOf(Promise);
-        expect(window.__earlyFetch?.brave).toBeUndefined();
+        expect(window.__earlyFetch?.exa).toBeUndefined();
         const utilityPath = searchApiFetch.mock.calls
             .map((c) => String(c[0]))
             .find((p) => p.includes('source=utility'));
@@ -258,22 +187,17 @@ describe('bootstrapEarlyFetch', () => {
         expect(searchApiFetch).not.toHaveBeenCalled();
     });
 
-    it('takeEarlyFetch-style consumption returns promise once then clears', async () => {
+    it('takeEarlyFetch-style consumption returns exa promise once then clears', async () => {
         window.history.replaceState({}, '', '/?q=cats');
         bootstrapEarlyFetch();
 
-        const first = takeEarlyFetchPromise('brave', 'cats');
+        const first = takeEarlyFetchPromise('exa', 'cats');
         expect(first).toBeInstanceOf(Promise);
         const res = await first!;
-        expect(await res.json()).toMatchObject({ path: expect.stringContaining('source=brave') });
+        expect(await res.json()).toMatchObject({ path: expect.stringContaining('source=exa') });
 
-        expect(takeEarlyFetchPromise('brave', 'cats')).toBeNull();
-        expect(takeEarlyFetchPromise('brave', 'other')).toBeNull();
-
-        // drain remaining keys
-        for (const key of ['marginalia', 'wiby', 'infobox'] as const) {
-            void takeEarlyFetchPromise(key, 'cats');
-        }
+        expect(takeEarlyFetchPromise('exa', 'cats')).toBeNull();
+        expect(takeEarlyFetchPromise('exa', 'other')).toBeNull();
         expect(window.__earlyFetch).toBeUndefined();
     });
 

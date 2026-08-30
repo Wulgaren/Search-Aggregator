@@ -1,4 +1,3 @@
-import { hasGoogleSearchConfigured } from './api-keys';
 import type { ImageDeps, ImageElements, ImageItem, ImageState } from './types';
 import { asArray, asRecord, isRecord, readBoolean, readNumber, readString } from './unknown';
 
@@ -48,7 +47,6 @@ export function createImagesComponent(elements: ImageElements, deps: ImageDeps) 
     let touchStartY = 0;
     let activeQuery = '';
     let activeRequestId = 0;
-    let braveTimeoutId: ReturnType<typeof setTimeout> | null = null;
     let sessionAbort: AbortController | null = null;
 
     function abortActiveSession() {
@@ -106,10 +104,6 @@ export function createImagesComponent(elements: ImageElements, deps: ImageDeps) 
         state.loading = false;
         state.page = 1;
         state.hasMore = true;
-        if (braveTimeoutId) {
-            clearTimeout(braveTimeoutId);
-            braveTimeoutId = null;
-        }
         if (imageSliderScrollHandler) {
             elements.sliderTrack.removeEventListener('scroll', imageSliderScrollHandler);
             imageSliderScrollHandler = null;
@@ -180,37 +174,7 @@ export function createImagesComponent(elements: ImageElements, deps: ImageDeps) 
                 state.images = [];
                 state.page = 1;
                 showImageSkeleton();
-                let googleOk = false;
-                let sourceSucceeded = false;
-                if (hasGoogleSearchConfigured()) {
-                    let googleResponse: Response;
-                    const earlyImages = await deps.takeEarlyFetch('images', query);
-                    if (earlyImages) googleResponse = earlyImages;
-                    else {
-                        googleResponse = await deps.apiFetch(
-                            `/api/search?q=${encodeURIComponent(query)}&source=images&imageSource=google&page=1`,
-                            { signal }
-                        );
-                    }
-                    if (signal.aborted || requestId !== activeRequestId || query !== activeQuery) return;
-                    if (googleResponse.ok) {
-                        sourceSucceeded = true;
-                        const googleData: unknown = await googleResponse.json();
-                        if (signal.aborted || requestId !== activeRequestId || query !== activeQuery) return;
-                        state.images = uniqueImages(parseImageItems(isRecord(googleData) ? googleData['images'] : undefined));
-                        googleOk = state.images.length > 0;
-                        if (googleOk) {
-                            renderImageSlider();
-                            revealImageSection();
-                            setupImageSliderScroll(query);
-                            scheduleBraveImagesDelayed(query, requestId, signal);
-                        }
-                    }
-                }
-                if (!googleOk) {
-                    const braveOk = await fetchBraveImages(query, requestId, signal);
-                    if (braveOk) sourceSucceeded = true;
-                }
+                const sourceSucceeded = await fetchBraveImages(query, requestId, signal);
                 if (signal.aborted || requestId !== activeRequestId || query !== activeQuery) return;
                 if (state.images.length === 0) {
                     showImageStatus(sourceSucceeded ? 'empty' : 'error');
@@ -242,13 +206,6 @@ export function createImagesComponent(elements: ImageElements, deps: ImageDeps) 
             if (requestId === activeRequestId) state.loading = false;
             if (page > 1) removeImageLoadingIndicator();
         }
-    }
-
-    function scheduleBraveImagesDelayed(query: string, requestId: number, signal: AbortSignal) {
-        if (braveTimeoutId) clearTimeout(braveTimeoutId);
-        braveTimeoutId = setTimeout(() => {
-            void fetchBraveImages(query, requestId, signal);
-        }, 2000);
     }
 
     /** @returns true if request completed without hard failure */
