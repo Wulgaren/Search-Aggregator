@@ -369,6 +369,18 @@ export async function aggregateEdgeRequest(request: Request): Promise<Response> 
     });
 }
 
+type ExaSearchType = "instant" | "fast" | "auto";
+
+/** Maps `EXA_SPEED` preset → Exa API `type`. Unknown values fall back to `auto` (normal). */
+export function resolveExaSearchType(raw: string | undefined = process.env["EXA_SPEED"]): ExaSearchType {
+    const preset = (raw ?? "normal").trim().toLowerCase();
+    if (preset === "instant") return "instant";
+    if (preset === "fast") return "fast";
+    if (preset === "normal" || preset === "auto" || preset === "") return "auto";
+    console.warn(`[edge-search] Unknown EXA_SPEED="${raw}"; using normal (auto)`);
+    return "auto";
+}
+
 function parseExaErrorMessage(data: unknown, status: number): string {
     if (!isRecord(data)) return `Exa API error: ${status}`;
     return readString(data, "error") || readString(data, "message") || `Exa API error: ${status}`;
@@ -397,6 +409,8 @@ async function fetchExa(query: string, page: number): Promise<SearchSourcePayloa
         return { results: [], hasMore: false, totalResults: "0" };
     }
 
+    const searchType = resolveExaSearchType();
+
     const response = await fetch("https://api.exa.ai/search", {
         method: "POST",
         headers: {
@@ -405,7 +419,7 @@ async function fetchExa(query: string, page: number): Promise<SearchSourcePayloa
         },
         body: JSON.stringify({
             query,
-            type: "auto",
+            type: searchType,
             numResults: 10,
             contents: { highlights: true },
         }),

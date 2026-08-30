@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { aggregateEdgeRequest } from './search-route';
+import { aggregateEdgeRequest, resolveExaSearchType } from './search-route';
 import searchHandler, { runtime as searchRuntime } from '../api/search';
 import aiHandler, { runtime as aiRuntime } from '../api/ai';
 
@@ -21,6 +21,7 @@ describe('aggregateEdgeRequest', () => {
         delete process.env["GROQ_API_KEY"];
         delete process.env["MARGINALIA_API_KEY"];
         delete process.env["EXA_API_KEY"];
+        delete process.env["EXA_SPEED"];
     });
 
     afterEach(() => {
@@ -563,6 +564,45 @@ describe('aggregateEdgeRequest', () => {
             },
         });
         expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['instant', 'instant'],
+        ['fast', 'fast'],
+        ['normal', 'auto'],
+        ['AUTO', 'auto'],
+        [undefined, 'auto'],
+    ] as const)('source=exa with EXA_SPEED=%s sends type=%s', async (speed, expectedType) => {
+        process.env["EXA_API_KEY"] = 'exa-test';
+        if (speed === undefined) delete process.env["EXA_SPEED"];
+        else process.env["EXA_SPEED"] = speed;
+
+        const fetchMock = vi.fn().mockResolvedValue(
+            new Response(JSON.stringify({ results: [] }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            })
+        );
+        vi.stubGlobal('fetch', fetchMock);
+
+        await aggregateEdgeRequest(
+            jsonRequest('https://example.com/api/search?q=cats&source=exa')
+        );
+
+        const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+        expect(typeof init.body).toBe('string');
+        expect(JSON.parse(init.body as string)).toMatchObject({ type: expectedType });
+    });
+});
+
+describe('resolveExaSearchType', () => {
+    it('maps presets and falls back for unknown values', () => {
+        expect(resolveExaSearchType('instant')).toBe('instant');
+        expect(resolveExaSearchType('FAST')).toBe('fast');
+        expect(resolveExaSearchType('normal')).toBe('auto');
+        expect(resolveExaSearchType('auto')).toBe('auto');
+        expect(resolveExaSearchType(undefined)).toBe('auto');
+        expect(resolveExaSearchType('nope')).toBe('auto');
     });
 });
 

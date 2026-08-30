@@ -20,7 +20,7 @@ A modern, privacy-focused search engine that aggregates results from multiple so
 - **Hosting**: [Vercel](https://vercel.com/) — static files plus Edge routes under `api/` (`vercel.json` for build and headers)
 - **Tests**: Vitest + jsdom (`npm test`)
 - **APIs**:
-  - [Exa Search API](https://exa.ai/docs/reference/search) (`type: auto`)
+  - [Exa Search API](https://exa.ai/docs/reference/search) (`EXA_SPEED`: normal → `auto`, or `fast` / `instant`)
   - [Brave Search API](https://brave.com/search/api/)
   - [Marginalia Search API](https://about.marginalia-search.com/article/api/) (`api2.marginalia-search.com`)
   - [Wikipedia API](https://www.mediawiki.org/wiki/API:Main_page)
@@ -82,6 +82,7 @@ Set these in **Project → Settings → Environment Variables** so `/api/search`
 | Variable | Purpose |
 | -------- | ------- |
 | `EXA_API_KEY` | Exa web search (first request) |
+| `EXA_SPEED` | Exa latency preset: `normal` (default, maps to API `auto`), `fast`, or `instant` |
 | `BRAVE_API_KEY` | Brave web + image search |
 | `MARGINALIA_API_KEY` | [Marginalia Search API v2](https://about.marginalia-search.com/article/api/) (`API-Key` header). If unset, the handler falls back to the sample key `public` (shared rate limit). |
 | `GROQ_API_KEY` | Optional streaming AI answers |
